@@ -5,10 +5,17 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"
+      # 可选直连 HTTPS，按需启用以下端口、环境变量和证书挂载。
+      # - "18443:18443"
     environment:
       DAV_CONFIG: /config.yaml
       DAV_LISTEN: ":8080"
+      # 仅用 HTTPS 时改为 DAV_LISTEN: "" 并移除上面的 HTTP 映射。
+      # DAV_HTTPS_LISTEN: ":18443"
+      # DAV_TLS_CERT: /tls/fullchain.pem
+      # DAV_TLS_KEY: /tls/privkey.pem
       DAV_DATA: /data
     volumes:
       - ./config.yaml:/config.yaml:ro
       - ./data:/data
+      # - /etc/webdav/tls:/tls:ro

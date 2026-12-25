@@ -1,4 +1,8 @@
 listen: "127.0.0.1:18080"
+# 仅用 HTTPS 时将上面的 listen 设为 ""。启用 HTTPS 时同时填写以下三项。
+https_listen: "" # 例如 "127.0.0.1:18443"
+tls_cert: ""     # 例如 "/etc/webdav/tls/fullchain.pem"
+tls_key: ""      # 例如 "/etc/webdav/tls/privkey.pem"
 data: "./data"
 timeout: "5m"
 username: "root"

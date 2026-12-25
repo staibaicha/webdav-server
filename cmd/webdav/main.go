@@ -13,5 +13,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Fatal(server.Run(c))
+	if err := server.Run(c); err != nil {
+		log.Fatal(err)
+	}
 }

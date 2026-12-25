@@ -9,7 +9,7 @@ import (
 
 // TestConfig 验证纯文件启动、环境覆盖及无效凭据。
 func TestConfig(t *testing.T) {
-	for _, key := range []string{"DAV_LISTEN", "DAV_DATA", "DAV_USERNAME", "DAV_PASSWORD", "DAV_TIMEOUT"} {
+	for _, key := range []string{"DAV_HTTPS_LISTEN", "DAV_TLS_CERT", "DAV_TLS_KEY", "DAV_LISTEN", "DAV_DATA", "DAV_USERNAME", "DAV_PASSWORD", "DAV_TIMEOUT"} {
 		t.Setenv(key, "")
 		if err := os.Unsetenv(key); err != nil {
 			t.Fatal(err)
@@ -46,5 +46,52 @@ func TestConfig(t *testing.T) {
 	t.Setenv("DAV_USERNAME", "")
 	if _, err := Load(); err == nil {
 		t.Fatal("空用户名")
+	}
+}
+
+// TestListeners 检查旧配置默认值、监听组合及环境覆盖。
+func TestListeners(t *testing.T) {
+	file := t.TempDir() + "/test.yaml"
+	t.Setenv("DAV_CONFIG", file)
+	for _, key := range []string{"DAV_HTTPS_LISTEN", "DAV_TLS_CERT", "DAV_TLS_KEY", "DAV_LISTEN", "DAV_TIMEOUT", "DAV_DATA"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("DAV_USERNAME", "test")
+	t.Setenv("DAV_PASSWORD", rand.Text()+"aB3")
+	if _, err := Load(); err == nil {
+		t.Fatal("指定的配置文件不存在")
+	}
+	// 每次只写临时监听配置，凭据由测试环境注入。
+	write := func(s string) {
+		if err := os.WriteFile(file, []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("{}")
+	c, err := Load()
+	if err != nil || c.Listen != "127.0.0.1:18080" || c.HTTPSListen != "" {
+		t.Fatal("旧配置不兼容", err)
+	}
+	for _, invalid := range []string{`listen: ""`, `https_listen: ":8443"`, `tls_key: key`, `{listen: ":8443", https_listen: ":8443", tls_cert: cert, tls_key: key}`} {
+		write(invalid)
+		if _, err = Load(); err == nil {
+			t.Fatal("接受了无效配置", invalid)
+		}
+	}
+	write(`{listen: "", https_listen: ":8443", tls_cert: cert, tls_key: key}`)
+	c, err = Load()
+	if err != nil || c.Listen != "" || c.HTTPSListen != ":8443" {
+		t.Fatal("单独 HTTPS", err)
+	}
+	t.Setenv("DAV_LISTEN", ":8080")
+	t.Setenv("DAV_HTTPS_LISTEN", ":9443")
+	t.Setenv("DAV_TLS_CERT", "other.crt")
+	t.Setenv("DAV_TLS_KEY", "other.key")
+	c, err = Load()
+	if err != nil || c.Listen != ":8080" || c.HTTPSListen != ":9443" || c.TLSCert != "other.crt" || c.TLSKey != "other.key" {
+		t.Fatal("双监听环境覆盖", err)
 	}
 }

@@ -11,11 +11,14 @@ import (
 
 // Config 保存启动时生效的服务配置。
 type Config struct {
-	Listen   string
-	Data     string
-	Username string
-	Timeout  time.Duration
-	Password string
+	Listen      string
+	HTTPSListen string `yaml:"https_listen"`
+	TLSCert     string `yaml:"tls_cert"`
+	TLSKey      string `yaml:"tls_key"`
+	Data        string
+	Username    string
+	Timeout     time.Duration
+	Password    string
 }
 
 // Load 按默认值、配置文件、环境变量的顺序加载并检查参数。
@@ -36,7 +39,11 @@ func Load() (Config, error) {
 	} else if explicit || !os.IsNotExist(err) {
 		return c, err
 	}
-	for key, dst := range map[string]*string{"DAV_LISTEN": &c.Listen, "DAV_DATA": &c.Data, "DAV_USERNAME": &c.Username, "DAV_PASSWORD": &c.Password} {
+	for key, dst := range map[string]*string{
+		"DAV_LISTEN": &c.Listen, "DAV_HTTPS_LISTEN": &c.HTTPSListen,
+		"DAV_TLS_CERT": &c.TLSCert, "DAV_TLS_KEY": &c.TLSKey,
+		"DAV_DATA": &c.Data, "DAV_USERNAME": &c.Username, "DAV_PASSWORD": &c.Password,
+	} {
 		if v, ok := os.LookupEnv(key); ok {
 			*dst = v
 		}
@@ -50,7 +57,20 @@ func Load() (Config, error) {
 	if strings.TrimSpace(c.Username) == "" || strings.Contains(c.Username, ":") || !strong(c.Password) {
 		return c, errors.New("请设置不含冒号的用户名和至少 12 位且含三类字符的密码")
 	}
-	if strings.TrimSpace(c.Listen) == "" || strings.TrimSpace(c.Data) == "" || c.Timeout <= 0 {
+	if c.Listen == "" && c.HTTPSListen == "" {
+		return c, errors.New("至少启用一个 HTTP 或 HTTPS 监听地址")
+	}
+	if c.Listen == c.HTTPSListen {
+		return c, errors.New("HTTP 和 HTTPS 监听地址冲突")
+	}
+	if c.HTTPSListen != "" {
+		if strings.TrimSpace(c.TLSCert) == "" || strings.TrimSpace(c.TLSKey) == "" {
+			return c, errors.New("启用 HTTPS 需要同时提供 tls_cert 和 tls_key")
+		}
+	} else if c.TLSCert != "" || c.TLSKey != "" {
+		return c, errors.New("配置证书时必须指定 https_listen")
+	}
+	if strings.TrimSpace(c.Data) == "" || c.Timeout <= 0 {
 		return c, errors.New("监听地址、数据目录或超时无效")
 	}
 	return c, nil
