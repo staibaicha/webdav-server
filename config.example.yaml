@@ -1,5 +1,5 @@
 listen: "127.0.0.1:18080"
 data: "./data"
 timeout: "5m"
-username: "imoney"
-password: "1279328231yp" # 必须替换为独立随机密码
+username: "root"
+password: "111111111111" # 必须替换为独立随机密码
