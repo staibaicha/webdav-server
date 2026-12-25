@@ -1,0 +1,14 @@
+services:
+  dav:
+    build: .
+    user: "${DAV_UID:-65532}:${DAV_GID:-65532}"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      DAV_CONFIG: /config.yaml
+      DAV_LISTEN: ":8080"
+      DAV_DATA: /data
+    volumes:
+      - ./config.yaml:/config.yaml:ro
+      - ./data:/data
