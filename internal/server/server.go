@@ -6,11 +6,14 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -22,23 +25,82 @@ import (
 
 type service struct {
 	credentials [32]byte
+	proxies     []netip.Prefix
+	attempts    limiter
 	dav         *webdav.Handler
 }
 
 // newService 初始化单用户认证和进程内 WebDAV 锁。
 func newService(c config.Config, fs webdav.FileSystem) *service {
-	return &service{sha256.Sum256([]byte(c.Username + ":" + c.Password)), &webdav.Handler{FileSystem: fs, LockSystem: webdav.NewMemLS()}}
+	return &service{
+		credentials: sha256.Sum256([]byte(c.Username + ":" + c.Password)),
+		proxies:     c.TrustedProxies,
+		dav:         &webdav.Handler{FileSystem: fs, LockSystem: webdav.NewMemLS()},
+	}
 }
 
-// ServeHTTP 在访问任何资源前验证身份，仅记录认证结果。
-func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+// ServeHTTP 统一执行认证限流、访问日志记录和上传保护。
+func (s *service) ServeHTTP(out http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	ip := s.clientIP(r)
+	w := &response{ResponseWriter: out}
+	// 不记录路径、查询参数、用户名、凭据或请求正文。
+	defer func() {
+		code := w.status
+		if code == 0 {
+			code = 200
+		}
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		log.Printf("access ip=%s scheme=%s method=%.24q status=%d response_bytes=%d duration_ms=%d", ip, scheme, r.Method, code, w.bytes, time.Since(start).Milliseconds())
+	}()
 	u, p, ok := r.BasicAuth()
 	got := sha256.Sum256([]byte(u + ":" + p))
-	if !ok || subtle.ConstantTimeCompare(got[:], s.credentials[:]) != 1 {
-		log.Print("认证失败")
-		w.Header().Set("WWW-Authenticate", `Basic realm="WebDAV", charset="UTF-8"`)
-		http.Error(w, "Unauthorized", 401)
+	valid := ok && subtle.ConstantTimeCompare(got[:], s.credentials[:]) == 1
+	if wait := s.attempts.check(ip, r.Header.Get("Authorization") != "", valid, time.Now()); wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
+		http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
 		return
+	}
+	if !valid {
+		w.Header().Set("WWW-Authenticate", `Basic realm="WebDAV", charset="UTF-8"`)
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Method == http.MethodPut {
+		var result *storage.UploadResult
+		r, result = storage.TrackUpload(r)
+		// 通过认证后才记录 WebDAV 路径，使用引号转义控制字符并排除查询串。
+		defer func() {
+			elapsed := time.Since(start).Milliseconds()
+			quoted := strconv.Quote(r.URL.Path)
+			path := quoted[1 : len(quoted)-1]
+			size := fileSize(result.Written)
+			if result.Committed {
+				log.Printf(`[INFO] 文件写入成功
+  客户端IP: %s
+  文件路径: %s
+  文件大小: %s
+  写入耗时: %dms`, ip, path, size, elapsed)
+				return
+			}
+			reason := result.Reason
+			if reason == "" {
+				reason = http.StatusText(w.status)
+			}
+			if reason == "" {
+				reason = "请求未完成"
+			}
+			log.Printf(`[ERROR] 文件写入失败
+  客户端IP: %s
+  文件路径: %s
+  已写入大小: %s
+  写入耗时: %dms
+  状态码: %d
+  失败原因: %s`, ip, path, size, elapsed, w.status, reason)
+		}()
 	}
 	s.dav.ServeHTTP(w, r)
 }
@@ -117,4 +179,21 @@ func serve(ctx context.Context, c config.Config, fs webdav.FileSystem, listeners
 		return errors.Join(cause, err)
 	}
 	return cause
+}
+
+// fileSize 按 1024 进位显示上传大小，字节保留整数。
+func fileSize(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	size := float64(n)
+	unit := "B"
+	for _, u := range []string{"KB", "MB", "GB", "TB", "PB", "EB"} {
+		if size < 1024 {
+			break
+		}
+		size /= 1024
+		unit = u
+	}
+	return fmt.Sprintf("%.2f %s", size, unit)
 }

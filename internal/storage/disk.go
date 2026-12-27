@@ -19,6 +19,11 @@ func local(name string) string {
 	if name == "" {
 		return "."
 	}
+	for _, part := range strings.Split(name, "/") {
+		if reserved(part) {
+			return ""
+		}
+	}
 	return name
 }
 
@@ -28,8 +33,15 @@ func (d Disk) Mkdir(_ context.Context, name string, _ os.FileMode) error {
 }
 
 // OpenFile 在根目录约束下读写文件，限制新文件权限。
-func (d Disk) OpenFile(_ context.Context, name string, flag int, _ os.FileMode) (webdav.File, error) {
-	return d.root.OpenFile(local(name), flag, 0600)
+func (d Disk) OpenFile(ctx context.Context, name string, flag int, _ os.FileMode) (webdav.File, error) {
+	if b, ok := ctx.Value(uploadKey{}).(*uploadBody); ok && flag&os.O_TRUNC != 0 {
+		return d.stage(ctx, name, b)
+	}
+	f, err := d.root.OpenFile(local(name), flag, 0600)
+	if err != nil {
+		return nil, err
+	}
+	return visibleFile{f}, nil
 }
 
 // Stat 查询文件属性并禁止跟随符号链接，避免递归列目录时形成环路。

@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -11,14 +12,15 @@ import (
 
 // Config 保存启动时生效的服务配置。
 type Config struct {
-	Listen      string
-	HTTPSListen string `yaml:"https_listen"`
-	TLSCert     string `yaml:"tls_cert"`
-	TLSKey      string `yaml:"tls_key"`
-	Data        string
-	Username    string
-	Timeout     time.Duration
-	Password    string
+	Listen         string
+	HTTPSListen    string `yaml:"https_listen"`
+	TLSCert        string `yaml:"tls_cert"`
+	TLSKey         string `yaml:"tls_key"`
+	Data           string
+	Username       string
+	Timeout        time.Duration
+	Password       string
+	TrustedProxies []netip.Prefix `yaml:"trusted_proxies"`
 }
 
 // Load 按默认值、配置文件、环境变量的顺序加载并检查参数。

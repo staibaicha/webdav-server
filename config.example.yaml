@@ -7,3 +7,6 @@ data: "./data"
 timeout: "5m"
 username: "root"
 password: "111111111111" # 必须替换为独立随机密码
+
+# 仅填会追加或重写 X-Forwarded-For 的可信代理网段，默认使用直连 IP。
+trusted_proxies: [] # 同机反代示例 ["127.0.0.1/32", "::1/128"]
