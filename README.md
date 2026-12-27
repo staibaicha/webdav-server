@@ -1,9 +1,10 @@
-# 个人 WebDAV 服务 v1.2
+# 个人 WebDAV 服务 v1.2.1
 
 单用户 HTTP Basic Auth，使用 golang.org/x/net/webdav，文件直接保存在磁盘。锁在内存中，重启后释放，只运行一个实例。
 
 ## 版本记录
 
+- **v1.2.1** 新增按天轮转的文件日志，默认保留 30 天，控制台继续输出。
 - **v1.2** 支持 PUT 原子写入、按 IP 限制认证失败次数、访问日志及中文文件写入成功和失败日志。
 - **v1.1** 支持原生 HTTPS，可单独启动 HTTP、HTTPS 或同时监听两个端口。
 - **v1.0** 提供单用户 WebDAV 文件管理、本地磁盘存储和 YAML 配置。
@@ -42,15 +43,31 @@ curl -i -u imoney -X PROPFIND -H 'Depth: 1' http://127.0.0.1:18080/
 | tls_cert | DAV_TLS_CERT | 空，PEM 证书链文件 |
 | tls_key | DAV_TLS_KEY | 空，匹配的 PEM 私钥文件 |
 | data | DAV_DATA | ./data |
+| log.dir | DAV_LOG_DIR | ./logs |
+| log.retention_days | DAV_LOG_RETENTION_DAYS | 30，允许 1 至 30 |
 | timeout | DAV_TIMEOUT | 5m，读写超时，可用 30s、10m 等 |
 | username | DAV_USERNAME | 必填 |
 | password | DAV_PASSWORD | 必填 |
 
 相对路径基于进程工作目录。请使用专用目录，配置和备份都放在目录外。启动自动递归创建缺失目录，新增目录权限最多 0700，新增文件最多 0600。已有目录不改权限。路径是文件、无法创建或无法写入和删除测试文件时退出。通过 os.Root 限制访问范围，避免在目录内放链接或挂载其他文件系统。大文件同步请相应增加超时。
 
+## 日志轮转
+
+旧配置自动使用以下默认值。升级前请确认服务账号可创建或写入日志目录。日志目录须专用，不能位于 WebDAV 数据目录内。
+
+```yaml
+log:
+  dir: "./logs"
+  retention_days: 30
+```
+
+服务按进程本地日期写入 `logs/webdav-YYYY-MM-DD.log`（默认容器按 UTC），同日重启追加。访问记录和上传结果共用该文件，同时输出到标准错误。启动及每天午夜清理，空闲时也执行。保留今天和之前 29 个自然日，停机期间到期的日志在下次启动时清理。仅清理目录第一层日期有效且符合上述文件名的普通文件，不处理子目录和符号链接。不要在此目录存放同名的其他文件。
+
+新目录权限最多 0700，新日志最多 0600。日志目录不可用时启动失败，运行中写入或清理异常会在控制台提示。应用的保留期只适用于自己的日志文件，Docker 和系统收集的控制台副本需单独设置保留策略。
+
 ## 访问日志、登录保护和上传
 
-每个请求结束后向标准错误输出一条访问日志。直接运行可在终端查看，Compose 使用 `docker compose logs -f dav`。记录时间、客户端 IP、协议、方法、状态码、响应体字节数和耗时，不记录文件名、路径、查询参数、账号、认证头和正文。日志含 IP，建议限制读取权限并在宿主机设置轮转。
+每个请求结束后向标准错误输出一条访问日志。直接运行可在终端查看，Compose 使用 `docker compose logs -f dav`。记录时间、客户端 IP、协议、方法、状态码、响应体字节数和耗时，不记录文件名、路径、查询参数、账号、认证头和正文。日志含 IP，请限制读取权限。
 
 ```text
 access ip=192.0.2.8 scheme=https method="PUT" status=201 response_bytes=7 duration_ms=32
@@ -102,13 +119,14 @@ tls_key: "/etc/webdav/tls/privkey.pem"
 先按上文准备 config.yaml，再执行：
 
 ```sh
-mkdir -p ./data
+mkdir -p ./data ./logs
+chmod 700 ./logs
 export DAV_UID="$(id -u)" DAV_GID="$(id -g)"
 docker compose up -d --build
 docker compose logs dav
 ```
 
-使用普通用户操作，确保该用户可读配置、可读写数据目录。预建宿主目录可避免 Docker 以 root 身份创建。后续 Compose 操作也要保留上述 UID/GID。配置只读挂载，容器内强制监听 :8080、存储到 /data，宿主仅发布 127.0.0.1:8080。宿主 ./data 绑定挂载，删除容器后文件保留。更换路径或端口请同步修改 compose.yaml。修改配置后执行 `docker compose up -d --force-recreate`。
+使用普通用户操作，确保该用户可读配置、可读写数据和日志目录。预建宿主目录可避免 Docker 以 root 身份创建。后续 Compose 操作也要保留上述 UID/GID。配置只读挂载，容器内强制监听 :8080、存储到 /data，宿主仅发布 127.0.0.1:8080。宿主 ./data 和 ./logs 分别绑定到 /data 和 /logs，删除容器后文件保留。更换路径或端口请同步修改 compose.yaml。修改配置后执行 `docker compose up -d --force-recreate`。
 
 直连 HTTPS 时，在 compose.yaml 中取消 HTTPS 端口、三个 HTTPS 环境变量及证书目录只读挂载的注释。将宿主机的 /etc/webdav/tls 换成实际目录，确保容器 UID 能读到证书和私钥，符号链接目标也需在挂载范围内。仅用 HTTPS 时还要将 Compose 的 DAV_LISTEN 改为 "" 并移除 HTTP 映射。默认 Compose 保留本机 HTTP，镜像无需内置证书。
 

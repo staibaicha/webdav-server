@@ -121,6 +121,11 @@ func Run(c config.Config) error {
 		return err
 	}
 	defer root.Close()
+	stopLogs, err := startLogs(c)
+	if err != nil {
+		return err
+	}
+	defer stopLogs()
 	return serve(ctx, c, root, listeners)
 }
 

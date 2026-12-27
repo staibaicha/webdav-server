@@ -95,3 +95,37 @@ func TestListeners(t *testing.T) {
 		t.Fatal("双监听环境覆盖", err)
 	}
 }
+
+// TestLogConfig 验证旧配置默认值及日志保留上限。
+func TestLogConfig(t *testing.T) {
+	for _, key := range []string{"DAV_LOG_DIR", "DAV_LOG_RETENTION_DAYS", "DAV_HTTPS_LISTEN", "DAV_TLS_CERT", "DAV_TLS_KEY", "DAV_LISTEN", "DAV_DATA", "DAV_TIMEOUT"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := t.TempDir() + "/test.yaml"
+	t.Setenv("DAV_CONFIG", file)
+	t.Setenv("DAV_USERNAME", "test")
+	t.Setenv("DAV_PASSWORD", rand.Text()+"Aa9")
+	if err := os.WriteFile(file, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load()
+	if err != nil || c.Log.Dir != "./logs" || c.Log.RetentionDays != 30 {
+		t.Fatal("日志默认值异常", err)
+	}
+	if err := os.WriteFile(file, []byte("log: {dir: local, retention_days: 7}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err = Load()
+	if err != nil || c.Log.Dir != "local" || c.Log.RetentionDays != 7 {
+		t.Fatal("日志配置异常", err)
+	}
+	for _, s := range []string{"0", "31", "bad"} {
+		t.Setenv("DAV_LOG_RETENTION_DAYS", s)
+		if _, err := Load(); err == nil {
+			t.Fatal("不应接受", s)
+		}
+	}
+}

@@ -4,14 +4,22 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
 )
 
+// LogConfig 指定独立日志目录和保留天数。
+type LogConfig struct {
+	Dir           string
+	RetentionDays int `yaml:"retention_days"`
+}
+
 // Config 保存启动时生效的服务配置。
 type Config struct {
+	Log            LogConfig
 	Listen         string
 	HTTPSListen    string `yaml:"https_listen"`
 	TLSCert        string `yaml:"tls_cert"`
@@ -25,7 +33,7 @@ type Config struct {
 
 // Load 按默认值、配置文件、环境变量的顺序加载并检查参数。
 func Load() (Config, error) {
-	c := Config{Listen: "127.0.0.1:18080", Data: "./data", Timeout: 5 * time.Minute}
+	c := Config{Log: LogConfig{Dir: "./logs", RetentionDays: 30}, Listen: "127.0.0.1:18080", Data: "./data", Timeout: 5 * time.Minute}
 	file, explicit := os.LookupEnv("DAV_CONFIG")
 	if !explicit {
 		file = "config.yaml"
@@ -44,11 +52,21 @@ func Load() (Config, error) {
 	for key, dst := range map[string]*string{
 		"DAV_LISTEN": &c.Listen, "DAV_HTTPS_LISTEN": &c.HTTPSListen,
 		"DAV_TLS_CERT": &c.TLSCert, "DAV_TLS_KEY": &c.TLSKey,
-		"DAV_DATA": &c.Data, "DAV_USERNAME": &c.Username, "DAV_PASSWORD": &c.Password,
+		"DAV_LOG_DIR": &c.Log.Dir,
+		"DAV_DATA":    &c.Data, "DAV_USERNAME": &c.Username, "DAV_PASSWORD": &c.Password,
 	} {
 		if v, ok := os.LookupEnv(key); ok {
 			*dst = v
 		}
+	}
+	if v, ok := os.LookupEnv("DAV_LOG_RETENTION_DAYS"); ok {
+		c.Log.RetentionDays, err = strconv.Atoi(v)
+		if err != nil {
+			return c, errors.New("DAV_LOG_RETENTION_DAYS 必须为整数")
+		}
+	}
+	if strings.TrimSpace(c.Log.Dir) == "" || c.Log.RetentionDays < 1 || c.Log.RetentionDays > 30 {
+		return c, errors.New("日志目录不能为空，保留天数必须在 1 到 30 之间")
 	}
 	if v, ok := os.LookupEnv("DAV_TIMEOUT"); ok {
 		c.Timeout, err = time.ParseDuration(v)

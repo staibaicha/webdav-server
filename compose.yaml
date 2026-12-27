@@ -15,7 +15,9 @@ services:
       # DAV_TLS_CERT: /tls/fullchain.pem
       # DAV_TLS_KEY: /tls/privkey.pem
       DAV_DATA: /data
+      DAV_LOG_DIR: /logs
     volumes:
       - ./config.yaml:/config.yaml:ro
       - ./data:/data
+      - ./logs:/logs
       # - /etc/webdav/tls:/tls:ro
