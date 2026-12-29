@@ -1,0 +1,196 @@
+# WebDAV Server
+
+[English](README.md) | 简体中文
+
+一个使用 Go 编写的轻量、自托管 WebDAV 服务，适用于通用文件管理、文件同步和备份。基于 `golang.org/x/net/webdav` 实现，兼容支持标准 WebDAV 的客户端，无需数据库。
+
+当前版本：**v1.2.1**
+
+## 特性
+
+- 单用户 HTTP Basic Auth 认证及登录失败限流。
+- 本地磁盘存储，自动创建数据目录，无需外部数据库。
+- PUT 原子上传，避免上传中断破坏已有文件。
+- 支持原生 HTTP、HTTPS 及反向代理部署。
+- YAML 配置与环境变量覆盖，支持 Docker Compose。
+- 访问日志、中文上传结果日志及按日轮转，默认保留 30 天。
+
+本项目面向单用户、单实例部署。文件锁保存在内存中，服务重启后释放；不提供多用户隔离或文件历史版本。
+
+## 版本记录
+
+- **v1.2.1** 新增按天轮转的文件日志，默认保留 30 天，控制台继续输出。
+- **v1.2** 支持 PUT 原子写入、按 IP 限制认证失败次数、访问日志及中文文件写入成功和失败日志。
+- **v1.1** 支持原生 HTTPS，可单独启动 HTTP、HTTPS 或同时监听两个端口。
+- **v1.0** 提供单用户 WebDAV 文件管理、本地磁盘存储和 YAML 配置。
+
+从 v1.1 升级可沿用原配置。使用反向代理时，请先核对下方的 `trusted_proxies` 设置，避免多个客户端共用代理 IP 的失败计数。排查文件上传时可搜索“文件写入成功”或“文件写入失败”，按文件路径和时间核对上传结果。
+
+## 本机启动
+
+使用 Go 1.27.4 或兼容的更新版本。在项目目录首次执行：
+
+```sh
+umask 077
+cp -n config.example.yaml config.yaml
+chmod 600 config.yaml
+vi config.yaml
+```
+
+将 `username` 改成自己的用户名（例如 `webdav`，不可为空或含英文冒号），将 `password` 的示例值换成密码管理器生成的独立随机密码。建议至少 16 个字符（程序要求至少 12 个），包含英文大写、小写、数字、其他字符中的至少三类。建议用 YAML 单引号包住密码，内部单引号写成两个单引号。保存后无需设置环境变量：
+
+```sh
+go run ./cmd/webdav
+# 在另一终端验证，按提示输入密码，用户名按实际修改
+curl -i -u webdav -X PROPFIND -H 'Depth: 1' http://127.0.0.1:18080/
+```
+
+预期返回 207。修改配置后重启。不要分享或提交明文配置。
+
+## 配置
+
+同一字段优先使用环境变量，其次为工作目录中的 config.yaml，最后为内置默认值。可用 `DAV_CONFIG=/path/to/config.yaml go run ./cmd/webdav` 指定必须存在的文件。默认文件缺失时可完全使用环境变量。显式设置的空值也会覆盖文件。
+
+| YAML | 环境变量 | 默认值 |
+|---|---|---|
+| listen | DAV_LISTEN | 127.0.0.1:18080，空字符串关闭 HTTP |
+| https_listen | DAV_HTTPS_LISTEN | 空，关闭 HTTPS |
+| tls_cert | DAV_TLS_CERT | 空，PEM 证书链文件 |
+| tls_key | DAV_TLS_KEY | 空，匹配的 PEM 私钥文件 |
+| data | DAV_DATA | ./data |
+| log.dir | DAV_LOG_DIR | ./logs |
+| log.retention_days | DAV_LOG_RETENTION_DAYS | 30，允许 1 至 30 |
+| timeout | DAV_TIMEOUT | 5m，读写超时，可用 30s、10m 等 |
+| username | DAV_USERNAME | 必填 |
+| password | DAV_PASSWORD | 必填 |
+| trusted_proxies | 无（仅 YAML） | []，不信任任何转发头 |
+
+相对路径基于进程工作目录。请使用专用目录，配置、证书、日志和备份归档都放在数据目录外。启动自动递归创建缺失目录，新增目录权限最多 0700，新增文件最多 0600。已有目录不改权限。路径是文件、无法创建或无法写入和删除测试文件时退出。通过 os.Root 限制访问范围，避免在目录内放链接或挂载其他文件系统。大文件同步请相应增加超时。
+
+## 日志轮转
+
+旧配置自动使用以下默认值。升级前请确认服务账号可创建或写入日志目录。日志目录须专用，不能位于 WebDAV 数据目录内。
+
+```yaml
+log:
+  dir: "./logs"
+  retention_days: 30
+```
+
+服务按进程本地日期写入 `logs/webdav-YYYY-MM-DD.log`（默认容器按 UTC），同日重启追加。访问记录和上传结果共用该文件，同时输出到标准错误。启动及每天午夜清理，空闲时也执行。保留今天和之前 29 个自然日，停机期间到期的日志在下次启动时清理。仅清理目录第一层日期有效且符合上述文件名的普通文件，不处理子目录和符号链接。不要在此目录存放同名的其他文件。
+
+新目录权限最多 0700，新日志最多 0600。日志目录不可用时启动失败，运行中写入或清理异常会在控制台提示。应用的保留期只适用于自己的日志文件，Docker 和系统收集的控制台副本需单独设置保留策略。
+
+## 访问日志、登录保护和上传
+
+每个请求结束后向标准错误输出一条访问日志。直接运行可在终端查看，Compose 使用 `docker compose logs -f dav`。记录时间、客户端 IP、协议、方法、状态码、响应体字节数和耗时，不记录文件名、路径、查询参数、账号、认证头和正文。日志含 IP，请限制读取权限。
+
+```text
+access ip=192.0.2.8 scheme=https method="PUT" status=201 response_bytes=7 duration_ms=32
+```
+
+通过认证的 PUT 另写一条文件结果日志。只有临时文件同步、关闭并原子替换成功后才记录成功。失败时显示已写入临时文件的数据量和脱敏原因。大小按 1024 进位，耗时从请求开始计时。未通过认证或触发限流的请求只记访问日志。文件日志包含 WebDAV 路径及文件名，请限制日志访问。
+
+```text
+2026/12/27 12:03:14 [INFO] 文件写入成功
+  客户端IP: 192.0.2.8
+  文件路径: /documents/report.pdf
+  文件大小: 2.35 MB
+  写入耗时: 320ms
+
+2026/12/27 12:04:10 [ERROR] 文件写入失败
+  客户端IP: 192.0.2.8
+  文件路径: /documents/report.pdf
+  已写入大小: 1.00 KB
+  写入耗时: 85ms
+  状态码: 405
+  失败原因: 上传中断或长度不符
+```
+
+同一 IP 自首次失败起 5 分钟内累计 5 次错误凭据，随后封禁 10 分钟，返回 429 和 Retry-After 秒数。封禁前登录成功会清零。未提供凭据的正常 401 握手不累计。HTTP 和 HTTPS 共用记录，最多保留 4096 个来源，满时淘汰一条记录，重启后清空。
+
+默认 `trusted_proxies: []` 使用直连 IP，忽略转发头。经过代理时，多个客户端可能共用同一个限流计数。仅当代理正确追加或重写 X-Forwarded-For 时，在 YAML 中填入实际可信代理的 CIDR。服务从右至左回溯到第一个不受信任的地址。同机反代可用 `trusted_proxies: ["127.0.0.1/32", "::1/128"]`。使用 Cloudflare 时按实际链路维护其官方 IPv4、IPv6 网段和中间代理地址，切勿信任所有来源。不要将普通客户端所在网段列入可信代理。
+
+PUT 先写入数据根目录的临时文件，完整接收并同步成功后原子重命名。中断时丢弃临时文件，已有文件保持原样。合法空文件仍可上传。请预留足够的空间并让数据目录位于同一文件系统。内部文件名前缀 `.webdav-put-` 被保留，强制断电可能留下隐藏临时文件，停服核对后再清理。此保护针对 PUT，不保留历史版本。
+
+## 原生 HTTP 与 HTTPS
+
+旧配置继续使用 HTTP。Basic Auth 的 HTTP 请求只适合本机或可信内网，公网请只开放 HTTPS。以下片段替换配置中对应的四项，保留自己的账号、数据目录和超时。
+
+```yaml
+listen: "127.0.0.1:18080"
+https_listen: "127.0.0.1:18443"
+tls_cert: "/etc/webdav/tls/fullchain.pem"
+tls_key: "/etc/webdav/tls/privkey.pem"
+```
+
+- 双监听按上例配置。两端共享文件、认证和锁，HTTP 不自动重定向。
+- 仅 HTTPS 时显式写 `listen: ""`，省略该字段会启用默认 HTTP。仅 HTTP 时删除或清空三个 HTTPS 字段。
+- 上例只允许本机访问。公网直连时将 https_listen 改为 `":18443"` 或指定网卡地址，选独立的空闲端口，客户端使用 `https://dav.example.com:18443/`。请先确认端口未被其他服务占用。
+- 使用客户端信任且匹配域名的证书，证书文件按服务器证书、中间证书顺序排列。私钥须匹配且无需交互解密，仅允许服务账号读取。将配置、证书和私钥放在数据目录之外，真实证书与私钥也要放在仓库外。
+- TLS 最低版本为 1.2。证书更新后重启。文件不可读、密钥不匹配、服务器证书过期或端口冲突时整体启动失败。收到 SIGINT 或 SIGTERM 时停止接收请求，最多等待 10 秒后强制关闭剩余连接。
+
+## Docker Compose
+
+先按上文准备 config.yaml，再执行：
+
+```sh
+mkdir -p ./data ./logs
+chmod 700 ./logs
+export DAV_UID="$(id -u)" DAV_GID="$(id -g)"
+docker compose up -d --build
+docker compose logs dav
+```
+
+使用普通用户操作，确保该用户可读配置、可读写数据和日志目录。预建宿主目录可避免 Docker 以 root 身份创建。后续 Compose 操作也要保留上述 UID/GID。配置只读挂载，容器内强制监听 :8080、存储到 /data，宿主仅发布 127.0.0.1:8080。宿主 ./data 和 ./logs 分别绑定到 /data 和 /logs，删除容器后文件保留。更换路径或端口请同步修改 compose.yaml。修改配置后执行 `docker compose up -d --force-recreate`。
+
+直连 HTTPS 时，在 compose.yaml 中取消 HTTPS 端口、三个 HTTPS 环境变量及证书目录只读挂载的注释。将宿主机的 /etc/webdav/tls 换成实际目录，确保容器 UID 能读到证书和私钥，符号链接目标也需在挂载范围内。仅用 HTTPS 时还要将 Compose 的 DAV_LISTEN 改为 "" 并移除 HTTP 映射。默认 Compose 保留本机 HTTP，镜像无需内置证书。
+
+## HTTPS 反向代理
+
+Basic Auth 凭据随请求发送，公网只用 HTTPS。以下示例使用默认 Compose 和同宿主机上的 Caddy（直接运行 Go 时上游端口改为 18080），将自己的域名指向主机并开放 80、443，勿对外开放 8080。Caddyfile：
+
+```
+dav.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+使用独立域名根路径，保留原始 Host、Destination、Authorization 和 WebDAV 方法。代理日志避免记录敏感头和路径。
+
+## 客户端连接
+
+在任意支持标准 WebDAV 的客户端（文件管理器、同步工具、备份应用等）中填写：
+
+- 服务器地址：`https://dav.example.com/`（替换为实际域名或 HTTPS 地址）
+- 用户名及密码：与服务配置相同
+- 协议：WebDAV over HTTPS（公网）
+
+手机或其他设备上的 `127.0.0.1` 指客户端自身，并非服务器。需要使用专用子目录时，先通过 WebDAV 客户端创建目录（例如 `documents`），再连接 `https://dav.example.com/documents/`。首次配置同步前，请备份客户端已有数据，并确认同步方向及删除策略。
+
+例如，可通过 curl 验证连接（根据实际配置修改用户名和地址，按提示输入密码）：
+
+```sh
+curl -i -u webdav -X PROPFIND -H 'Depth: 1' https://dav.example.com/
+```
+
+预期返回 HTTP 207。
+
+## 备份与恢复
+
+暂停客户端同步并停止服务（本地 Ctrl+C 或 `docker compose stop`），在项目目录执行：
+
+```sh
+umask 077
+tar -czf "../dav-$(date +%Y%m%d-%H%M%S).tar.gz" data
+```
+
+自定义目录请调整路径。将归档加密异地保存，配置单独安全保管。恢复时先解压到空目录，检查内容和属主，保留原数据副本再切换目录，重启并验证下载。
+
+## 测试与构建
+
+```sh
+go test -count=1 ./...
+go vet ./...
+go build ./cmd/webdav
+```
