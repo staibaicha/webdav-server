@@ -31,7 +31,7 @@ type Router struct {
 // New 注册全部接口和各自的中间件，服务启动后路由表保持不变。
 func New(c config.Config, disk *storage.Disk, logRoot *os.Root, listeners []net.Listener) *Router {
 	m := middleware.New(c.Username, c.Password, c.Log.APIToken, c.TrustedProxies)
-	r := &Router{fallback: m.Access("", m.BasicAuth(m.Upload(handler.NewWebDAV(disk, c.Storage.MaxConcurrentUploads))))}
+	r := &Router{fallback: m.Access("", m.BasicAuth(m.WebDAVOperations(handler.NewWebDAV(disk, c.Storage.MaxConcurrentUploads))))}
 	if c.Log.APIToken == "" || logRoot == nil {
 		return r
 	}

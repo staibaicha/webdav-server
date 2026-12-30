@@ -183,22 +183,26 @@ access ip=192.0.2.8 scheme=https method="PUT" status=201 response_bytes=7 durati
 access ip=192.0.2.8 scheme=https method="GET" status=200 response_bytes=512 duration_ms=2 endpoint=status
 ```
 
-Authenticated PUT requests also generate a file upload result log in Chinese. Success is recorded only after the temporary file is synchronized, closed, and atomically replaces the destination. On failure, the entry includes the amount of data written to the temporary file and a sanitized failure reason. Sizes use units based on 1024 bytes; duration is measured from the start of the request. Requests that fail authentication or are rate-limited only generate access logs. Upload result logs contain WebDAV paths and filenames, so restrict access to them.
+All authenticated WebDAV operations generate one Chinese operation log with the client IP, method, sanitized path, HTTP status, response size and duration. COPY/MOVE also record the destination path. PUT additionally records actual bytes written and whether the temporary file was synchronized, closed, and atomically committed; an unsuccessful PUT includes its sanitized failure reason. A 207 response is logged as completed, not as success for every resource. Sizes use units based on 1024 bytes. Authentication failures and authentication rate limits only generate access logs. Operation logs include WebDAV paths and filenames; restrict access to them. Request bodies, credentials, lock tokens, and query strings are not logged.
 
 ```text
 2026/12/27 12:03:14 [INFO] 文件写入成功
   客户端IP: 192.0.2.8
+  请求方法: "PUT"
   文件路径: /documents/report.pdf
   文件大小: 2.35 MB
-  写入耗时: 320ms
+  状态码: 201
+  响应大小: 7 B
+  操作耗时: 320ms
 
-2026/12/27 12:04:10 [ERROR] 文件写入失败
+2026/12/27 12:04:10 [INFO] 文件移动成功
   客户端IP: 192.0.2.8
+  请求方法: "MOVE"
   文件路径: /documents/report.pdf
-  已写入大小: 1.00 KB
-  写入耗时: 85ms
-  状态码: 405
-  失败原因: 上传中断或长度不符
+  目标路径: /documents/archive.pdf
+  状态码: 201
+  响应大小: 7 B
+  操作耗时: 2ms
 ```
 
 Five incorrect credential attempts from the same IP within five minutes of the first failure trigger a ten-minute ban. The server responds with HTTP 429 and a `Retry-After` value in seconds. Successful authentication before a ban resets the counter. Ordinary HTTP 401 challenges without credentials do not count. HTTP and HTTPS share these counters. At most 4096 sources are tracked; one entry is evicted when the limit is reached. All counters are cleared on restart.
