@@ -4,6 +4,12 @@ https_listen: "" # 例如 "127.0.0.1:18443"
 tls_cert: ""     # 例如 "/etc/webdav/tls/fullchain.pem"
 tls_key: ""      # 例如 "/etc/webdav/tls/privkey.pem"
 data: "./data"
+# 容量使用整数字节。默认单文件 512 MiB，至少预留 1 GiB。
+storage:
+  max_file_bytes: 536870912
+  min_free_bytes: 1073741824
+  max_concurrent_uploads: 3
+
 timeout: "5m"
 username: "root"
 password: "111111111111" # 必须替换为独立随机密码

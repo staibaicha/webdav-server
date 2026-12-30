@@ -1,6 +1,7 @@
-package server
+package middleware
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"net/netip"
@@ -15,11 +16,18 @@ type response struct {
 	bytes  int
 }
 
-// WriteHeader 记录首次最终响应状态，忽略临时响应。
+// privateHeaders 禁止敏感文件缓存和浏览器类型嗅探。
+func privateHeaders(h http.Header) {
+	h.Set("Cache-Control", "no-store, private")
+	h.Set("X-Content-Type-Options", "nosniff")
+}
+
+// WriteHeader 记录首次最终响应状态，并恢复 ServeContent 错误分支清除的缓存头。
 func (w *response) WriteHeader(code int) {
 	if code >= 200 && w.status == 0 {
 		w.status = code
 	}
+	privateHeaders(w.Header())
 	w.ResponseWriter.WriteHeader(code)
 }
 
@@ -34,7 +42,7 @@ func (w *response) Write(p []byte) (int, error) {
 }
 
 // clientIP 从直连地址逐跳回溯可信代理，忽略客户端伪造的前缀。
-func (s *service) clientIP(r *http.Request) netip.Addr {
+func (s *Chain) clientIP(r *http.Request) netip.Addr {
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
 		return netip.Addr{}
@@ -138,4 +146,29 @@ func (w *response) logAccess(r *http.Request, ip netip.Addr, endpoint string, st
 		suffix = " endpoint=" + endpoint
 	}
 	log.Printf("access ip=%s scheme=%s method=%.24q status=%d response_bytes=%d duration_ms=%d%s", ip, scheme, r.Method, code, w.bytes, time.Since(start).Milliseconds(), suffix)
+}
+
+type requestKey struct{}
+type requestInfo struct {
+	ip    netip.Addr
+	start time.Time
+}
+
+// Access 包装响应并附加请求信息，统一在所有分支完成后写访问日志。
+func (s *Chain) Access(endpoint string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+		privateHeaders(out.Header())
+		info := requestInfo{ip: s.clientIP(r), start: time.Now()}
+		w := &response{ResponseWriter: out}
+		defer w.logAccess(r, info.ip, endpoint, info.start)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestKey{}, info)))
+	})
+}
+
+// requestMetadata 读取访问中间件附加的请求信息，兼容独立调用。
+func (s *Chain) requestMetadata(r *http.Request) requestInfo {
+	if info, ok := r.Context().Value(requestKey{}).(requestInfo); ok {
+		return info
+	}
+	return requestInfo{ip: s.clientIP(r), start: time.Now()}
 }

@@ -1,4 +1,4 @@
-package server
+package handler
 
 import (
 	"encoding/json"
@@ -11,20 +11,23 @@ import (
 	"time"
 )
 
-const logAPIPath = "/__logs"
-const logDateLayout = "2006-01-02"
+const LogDateLayout = "2006-01-02"
 
-type logAPI struct {
+// Logs 负责读取轮转日志及可用日期。
+type Logs struct {
 	root *os.Root
 	days int
 }
 
-// listHTTP 将日志日期列表交给统一监控路由。
-func (a *logAPI) listHTTP(w http.ResponseWriter, r *http.Request) { a.list(w, time.Now()) }
+// NewLogs 使用启动时已校验的日志根目录构造处理器。
+func NewLogs(root *os.Root, days int) *Logs { return &Logs{root: root, days: days} }
 
-// readHTTP 对有效的日期只读取原始日志文件。
-func (a *logAPI) readHTTP(w http.ResponseWriter, r *http.Request) {
-	date := strings.TrimPrefix(r.URL.Path, logAPIPath+"/")
+// List 返回可用日志日期。
+func (a *Logs) List(w http.ResponseWriter, r *http.Request) { a.list(w, time.Now()) }
+
+// Read 对路由提供的有效日期只读取原始日志文件。
+func (a *Logs) Read(w http.ResponseWriter, r *http.Request) {
+	date := r.PathValue("date")
 	if !a.allowedDate(date, time.Now()) {
 		http.NotFound(w, r)
 		return
@@ -33,13 +36,13 @@ func (a *logAPI) readHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // allowedDate 只允许真实且在当前日志保留范围内的日期，不接受任意文件名。
-func (a *logAPI) allowedDate(date string, now time.Time) bool {
-	parsed, err := time.Parse(logDateLayout, date)
-	return err == nil && parsed.Format(logDateLayout) == date && date >= now.AddDate(0, 0, 1-a.days).Format(logDateLayout) && date <= now.Format(logDateLayout)
+func (a *Logs) allowedDate(date string, now time.Time) bool {
+	parsed, err := time.Parse(LogDateLayout, date)
+	return err == nil && parsed.Format(LogDateLayout) == date && date >= now.AddDate(0, 0, 1-a.days).Format(LogDateLayout) && date <= now.Format(LogDateLayout)
 }
 
 // list 仅列出根目录下符合日期和普通文件条件的日志，按日期倒序排列。
-func (a *logAPI) list(w http.ResponseWriter, now time.Time) {
+func (a *Logs) list(w http.ResponseWriter, now time.Time) {
 	dir, err := a.root.Open(".")
 	if err != nil {
 		http.Error(w, "Log unavailable", http.StatusInternalServerError)
@@ -65,7 +68,7 @@ func (a *logAPI) list(w http.ResponseWriter, now time.Time) {
 }
 
 // read 通过已验证的日志根目录读取普通文件，拒绝符号链接及换名竞争。
-func (a *logAPI) read(w http.ResponseWriter, r *http.Request, name string) {
+func (a *Logs) read(w http.ResponseWriter, r *http.Request, name string) {
 	before, err := a.root.Lstat(name)
 	if err != nil || !before.Mode().IsRegular() {
 		http.NotFound(w, r)

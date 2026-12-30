@@ -58,6 +58,9 @@ For each field, environment variables take precedence over `config.yaml` in the 
 | tls_cert | DAV_TLS_CERT | Empty; PEM certificate chain file |
 | tls_key | DAV_TLS_KEY | Empty; matching PEM private key file |
 | data | DAV_DATA | ./data |
+| storage.max_file_bytes | DAV_MAX_FILE_BYTES | 536870912 (512 MiB) |
+| storage.min_free_bytes | DAV_MIN_FREE_BYTES | 1073741824 (1 GiB) |
+| storage.max_concurrent_uploads | DAV_MAX_CONCURRENT_UPLOADS | 3 |
 | log.dir | DAV_LOG_DIR | ./logs |
 | log.retention_days | DAV_LOG_RETENTION_DAYS | 30; range 1–30 |
 | log.api_token | DAV_LOG_API_TOKEN | Empty; read-only monitoring APIs disabled |
@@ -67,6 +70,16 @@ For each field, environment variables take precedence over `config.yaml` in the 
 | trusted_proxies | None (YAML only) | []; forwarding headers are not trusted |
 
 Relative paths are resolved from the process working directory. Use a dedicated data directory and keep configuration, certificates, logs, and backup archives outside it. Missing directories are created recursively on startup, with permissions no broader than 0700 for new directories and 0600 for new files. Existing directory permissions are not changed. Startup fails if the data path is a file, cannot be created, or does not allow a test file to be written and removed. Access is restricted using `os.Root`; avoid placing symbolic links or other filesystem mounts inside the data directory. Increase the timeout as needed for large file transfers.
+
+## Write protection and compatibility
+
+Existing configurations use the defaults above. Set byte limits to integers from 1 through 2^60 and concurrency from 1 through 1024. Environment variables take precedence. For Compose, pass any overrides into the container.
+
+- PUT and COPY share slots across HTTP and HTTPS. A full pool returns 429 with Retry-After. Known lengths are checked early. Actual writes are checked for streamed uploads and copies. Oversized files return 413. A directory copy applies the limit per file and checks available space throughout.
+- Low or unavailable disk space information results in 507. Linux and macOS report available bytes on the data filesystem. PUT and COPY fail closed on platforms lacking this query. Other processes may consume space between checks.
+- PUT and COPY publish completed content by same-filesystem rename. MOVE uses a direct rename. Permitted regular-file replacements preserve the old destination until commit. Collections can be copied or moved to new paths. COPY supports Depth 0 and infinity. Replacing an existing directory or changing resource type returns 409. A disallowed overwrite returns 412. COPY and MOVE require exclusive access to tree changes. Concurrent writes may return 423 and can be retried after contention clears, subject to DAV locks.
+- Use a dedicated data directory with a single writer. Symbolic links, parent traversal, copying or moving the root, and overlapping source and destination trees are rejected. The prefix `.webdav-put-` is reserved for temporary files and directories. After an abrupt shutdown, inspect leftovers while stopped before removing them.
+- WebDAV success and error responses set `Cache-Control: no-store, private` and `X-Content-Type-Options: nosniff`. Preserve these headers at the proxy.
 
 ## Log rotation
 
@@ -94,7 +107,7 @@ Disabled by default. To enable it, set `log.api_token` in the protected configur
 
 Both require `Authorization: Bearer <token>`. Only GET is supported; invalid or missing tokens return 401, repeated invalid tokens may return 429, other methods return 405, and missing/invalid/out-of-retention dates return 404. The API accepts only HTTPS (403 otherwise), either direct TLS or a configured trusted reverse proxy that overwrites `X-Forwarded-Proto` with the original request scheme. Use encrypted proxy-to-origin transport whenever possible; never send the token over public plaintext HTTP. The API does not accept WebDAV Basic Auth, cannot access backup files, rejects symlinks, and returns `Cache-Control: no-store, private`. Do not override this policy in a reverse proxy or CDN. Keep the dedicated log directory writable only by trusted service administrators. Logs may contain private filenames and IP addresses; restrict token access accordingly.
 
-When enabled, `/__logs`, `/__logs/…`, `/__status`, and `/__metrics` are reserved for the monitoring APIs; do not use these paths for WebDAV files. When disabled, existing WebDAV paths are unchanged. The API lists and reads only valid, retained, regular `webdav-YYYY-MM-DD.log` files from the same directory used for log rotation. The current day's response is a snapshot at the start of the read, so later additions are visible on the next request. No write/delete endpoints are provided.
+When monitoring is enabled, the root paths `/__logs`, `/__status`, `/__metrics` and their descendants are reserved. Checks cover decoded, normalized WebDAV request paths and Destination values case-insensitively. Existing conflicts generate a startup warning and remain on disk, hidden from DAV and the status inventory. Move conflicting resources offline or disable monitoring to regain access. The API lists and reads only valid, retained, regular `webdav-YYYY-MM-DD.log` files from the same directory used for log rotation. The current day's response is a snapshot at the start of the read, so later additions are visible on the next request. No write/delete endpoints are provided.
 
 Example (replace the hostname; read the token from protected storage or enter it without echo):
 
@@ -146,7 +159,20 @@ Unknown or unsupported metrics are `null` (on non-Linux systems, proc-based fiel
 
 ## Service structure
 
-The HTTP entry point uses Go's standard `net/http`. The `service.ServeHTTP` dispatches only reserved monitoring paths to the standard `http.ServeMux` in `internal/server/monitor_api.go`; shared HTTPS, Bearer and rate-limit checks run before routing. Other paths still go directly to WebDAV authentication and `webdav.Handler`. Access logging is shared in `internal/server/access.go`. Log, status and metrics HTTP handlers are separate files, filesystem metadata stays in `internal/storage`, and system sampling lives in `internal/metrics`. No third-party web framework is required.
+The HTTP entry point uses Go's standard `net/http`, with a small explicit route registry instead of a third-party web framework:
+
+```text
+internal/
+  config/      # Configuration
+  server/      # Startup, listeners, shutdown, daily log rotation
+  router/      # Single route registry and dispatcher
+  middleware/  # Basic/Bearer authentication, rate limits, access and upload logs
+  handler/     # WebDAV, logs, status and metrics HTTP handlers
+  storage/     # Confined file operations and metadata
+  metrics/     # Read-only system sampling
+```
+
+`http.Server` calls `router.Router.ServeHTTP`, which matches monitoring routes once and invokes the registered middleware chain and handler. All other paths go unchanged to the WebDAV middleware chain and `webdav.Handler`. The explicit matcher deliberately avoids `http.ServeMux` automatic path cleaning or redirects, which could otherwise interfere with WebDAV paths. Monitor credentials and WebDAV credentials remain independent; access logging is shared.
 
 ## Access logs, authentication protection, and uploads
 
@@ -179,7 +205,7 @@ Five incorrect credential attempts from the same IP within five minutes of the f
 
 By default, `trusted_proxies: []` uses the direct peer IP and ignores forwarding headers. With a reverse proxy, multiple clients may therefore share the same rate-limit counter. Only list actual trusted proxy CIDRs in YAML when the proxies correctly append or rewrite `X-Forwarded-For`. The server walks the chain from right to left to find the first untrusted address. For a reverse proxy on the same host, use `trusted_proxies: ["127.0.0.1/32", "::1/128"]` where appropriate. For Cloudflare, maintain its official IPv4 and IPv6 ranges and any intermediary proxy addresses according to your actual network topology. Never trust every source or include ordinary client networks.
 
-PUT uploads are written to a temporary file in the data root. After the complete upload has been received and synchronized, it is atomically renamed to the destination. Interrupted uploads discard the temporary file and preserve the existing destination. Valid empty files can also be uploaded. Ensure adequate disk space and keep the data directory on the same filesystem. The internal filename prefix `.webdav-put-` is reserved. An abrupt power loss may leave hidden temporary files; stop the service and verify them before cleanup. This protection applies to PUT only and does not retain historical file versions.
+PUT uploads are written to a temporary file in the data root. After the complete upload has been received and synchronized, it is atomically renamed to the destination. Interrupted uploads discard the temporary file and preserve the existing destination. Valid empty files can also be uploaded. Ensure adequate disk space and keep the data directory on the same filesystem. The internal filename prefix `.webdav-put-` is reserved. An abrupt power loss may leave hidden temporary files; stop the service and verify them before cleanup. Write protection does not retain historical file versions.
 
 ## Native HTTP and HTTPS
 

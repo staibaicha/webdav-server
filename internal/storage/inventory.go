@@ -36,7 +36,7 @@ type DiskUsage struct {
 }
 
 // Snapshot 使用已打开的存储根目录生成清单，忽略链接、特殊文件和临时上传。
-func (d Disk) Snapshot(ctx context.Context) (Inventory, error) {
+func (d *Disk) Snapshot(ctx context.Context) (Inventory, error) {
 	result := Inventory{Files: []FileMetadata{}}
 	err := fs.WalkDir(d.root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
@@ -52,7 +52,7 @@ func (d Disk) Snapshot(ctx context.Context) (Inventory, error) {
 		if name == "." {
 			return nil
 		}
-		if reserved(path.Base(name)) {
+		if reserved(path.Base(name)) || (d.monitor && monitorName(name)) {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}

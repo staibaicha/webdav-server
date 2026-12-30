@@ -58,6 +58,9 @@ curl -i -u webdav -X PROPFIND -H 'Depth: 1' http://127.0.0.1:18080/
 | tls_cert | DAV_TLS_CERT | 空，PEM 证书链文件 |
 | tls_key | DAV_TLS_KEY | 空，匹配的 PEM 私钥文件 |
 | data | DAV_DATA | ./data |
+| storage.max_file_bytes | DAV_MAX_FILE_BYTES | 536870912 (512 MiB) |
+| storage.min_free_bytes | DAV_MIN_FREE_BYTES | 1073741824 (1 GiB) |
+| storage.max_concurrent_uploads | DAV_MAX_CONCURRENT_UPLOADS | 3 |
 | log.dir | DAV_LOG_DIR | ./logs |
 | log.retention_days | DAV_LOG_RETENTION_DAYS | 30，允许 1 至 30 |
 | log.api_token | DAV_LOG_API_TOKEN | 空，关闭只读监控接口 |
@@ -67,6 +70,16 @@ curl -i -u webdav -X PROPFIND -H 'Depth: 1' http://127.0.0.1:18080/
 | trusted_proxies | 无（仅 YAML） | []，不信任任何转发头 |
 
 相对路径基于进程工作目录。请使用专用目录，配置、证书、日志和备份归档都放在数据目录外。启动自动递归创建缺失目录，新增目录权限最多 0700，新增文件最多 0600。已有目录不改权限。路径是文件、无法创建或无法写入和删除测试文件时退出。通过 os.Root 限制访问范围，避免在目录内放链接或挂载其他文件系统。大文件同步请相应增加超时。
+
+## 写入保护与兼容性
+
+旧配置自动使用上述默认值。容量按整数字节配置，范围为 1 至 2^60，并发数为 1 至 1024。环境变量覆盖同名设置，Compose 部署时请把覆盖项传入容器。
+
+- HTTP 和 HTTPS 共用 PUT、COPY 名额。并发已满返回 429 和 Retry-After。已知上传长度时提前检查，分块上传和复制按实际写入量再次检查。单个文件超过限额返回 413。目录复制逐文件计量，整个目录仍受空间预留限制。
+- 空间不足或无法读取容量时返回 507。Linux 和 macOS 使用数据所在文件系统的可用字节数。其他平台缺少容量查询实现时会拒绝 PUT 和 COPY。空间检查无法阻止其他进程同时占用磁盘。
+- PUT 和 COPY 完成后通过同一文件系统内的重命名发布。MOVE 直接重命名。允许覆盖的普通文件在提交前保留旧目标。目录支持复制或移动到新位置，COPY 支持 Depth 0 和 infinity。覆盖已有目录或跨类型替换返回 409，禁止覆盖的请求遇到已有目标返回 412。COPY 与 MOVE 需要独占目录变更权限，同时进行的其他写操作可能收到 423，可稍后重试。客户端必须遵守 WebDAV 锁。
+- 请使用单进程专用数据目录，避免其他程序同时修改。禁止符号链接、上级目录跳转、根目录复制或移动，以及源目标互相包含。临时文件及目录使用保留前缀 `.webdav-put-`。异常断电后可在停服并核实内容后清理残留项。
+- WebDAV 成功和错误响应均设置 `Cache-Control: no-store, private` 和 `X-Content-Type-Options: nosniff`。反向代理应保留这些响应头。
 
 ## 日志轮转
 
@@ -94,7 +107,7 @@ log:
 
 两个接口均使用请求头 `Authorization: Bearer <token>`。仅支持 GET；缺少或错误令牌返回 401，多次失败可能返回 429，其他方法返回 405，日期非法、不存在或超出保留期返回 404。仅允许 HTTPS（否则返回 403），支持直接 TLS 或已配置的可信反向代理；该代理必须覆盖 `X-Forwarded-Proto` 为外部请求的实际协议。建议代理到源站也使用加密连接；不要在公网明文 HTTP 传输令牌。接口不接受 WebDAV Basic Auth，不能访问备份文件，拒绝符号链接，并返回 `Cache-Control: no-store, private`。反向代理/CDN 不得覆盖禁止缓存的策略。日志目录只能由可信服务管理者写入。日志可能包含文件路径及 IP，务必限制令牌访问权限。
 
-启用后 `/__logs`、`/__logs/…`、`/__status` 和 `/__metrics` 为监控接口专用路径，不要将同名路径用于 WebDAV 文件；关闭时原 WebDAV 路径不变。接口只列出和读取日志轮转使用的独立根目录中日期有效、在保留范围内的普通 `webdav-YYYY-MM-DD.log` 文件。当日日志按打开时的完整快照返回，后续追加将在下次请求可见，不提供写入/删除接口。
+启用后，根目录的 `/__logs`、`/__status`、`/__metrics` 及其子路径由监控保留。WebDAV 请求路径和 Destination 经 URL 解码及规范化后按大小写不敏感的规则检查。启动时如有冲突，控制台会告警，原有资源保留在磁盘并从 WebDAV 和状态清单隐藏。停服后迁移同名资源，或关闭监控后重新访问。接口只列出和读取日志轮转使用的独立根目录中日期有效、在保留范围内的普通 `webdav-YYYY-MM-DD.log` 文件。当日日志按打开时的完整快照返回，后续追加将在下次请求可见，不提供写入/删除接口。
 
 调用示例（替换实际域名，从受保护的存储读取或无回显输入令牌）：
 
@@ -146,7 +159,20 @@ printf 'Authorization: Bearer %s\n' "$LOG_API_TOKEN" | curl -fsS --header @- htt
 
 ## 服务结构
 
-HTTP 入口使用 Go 标准库 `net/http`。`service.ServeHTTP` 只将监控专用路径交给 `internal/server/monitor_api.go` 的标准 `http.ServeMux`，分发前统一完成 HTTPS、Bearer 鉴权与限流；其他路径仍通过 WebDAV 认证和 `webdav.Handler` 处理。公共访问日志位于 `internal/server/access.go`。日志、状态、指标各自独立 HTTP 处理文件，文件元数据位于 `internal/storage`，系统采集位于 `internal/metrics`，无需第三方 Web 框架。
+HTTP 入口使用 Go 标准库 `net/http`，采用简单的独立路由表，不依赖第三方 Web 框架：
+
+```text
+internal/
+  config/      # 配置加载
+  server/      # 启动、监听、优雅关闭、日志轮转
+  router/      # 统一注册和分发路由
+  middleware/  # Basic/Bearer 鉴权、限流、访问及上传日志
+  handler/     # WebDAV、日志、状态、指标接口处理
+  storage/     # 文件操作及元数据
+  metrics/     # 系统只读指标采集
+```
+
+`http.Server` 调用 `router.Router.ServeHTTP`，监控路径只匹配一次，进入已注册的中间件链与具体处理器。其他路径原样交给 WebDAV 中间件链和 `webdav.Handler`。显式路由避免标准 `http.ServeMux` 自动清理路径或重定向影响 WebDAV。监控凭据与 WebDAV 凭据独立，访问日志统一记录。
 
 ## 访问日志、登录保护和上传
 
@@ -179,7 +205,7 @@ access ip=192.0.2.8 scheme=https method="GET" status=200 response_bytes=512 dura
 
 默认 `trusted_proxies: []` 使用直连 IP，忽略转发头。经过代理时，多个客户端可能共用同一个限流计数。仅当代理正确追加或重写 X-Forwarded-For 时，在 YAML 中填入实际可信代理的 CIDR。服务从右至左回溯到第一个不受信任的地址。同机反代可用 `trusted_proxies: ["127.0.0.1/32", "::1/128"]`。使用 Cloudflare 时按实际链路维护其官方 IPv4、IPv6 网段和中间代理地址，切勿信任所有来源。不要将普通客户端所在网段列入可信代理。
 
-PUT 先写入数据根目录的临时文件，完整接收并同步成功后原子重命名。中断时丢弃临时文件，已有文件保持原样。合法空文件仍可上传。请预留足够的空间并让数据目录位于同一文件系统。内部文件名前缀 `.webdav-put-` 被保留，强制断电可能留下隐藏临时文件，停服核对后再清理。此保护针对 PUT，不保留历史版本。
+PUT 先写入数据根目录的临时文件，完整接收并同步成功后原子重命名。中断时丢弃临时文件，已有文件保持原样。合法空文件仍可上传。请预留足够的空间并让数据目录位于同一文件系统。内部文件名前缀 `.webdav-put-` 被保留，强制断电可能留下隐藏临时文件，停服核对后再清理。写入保护不保留历史版本。
 
 ## 原生 HTTP 与 HTTPS
 

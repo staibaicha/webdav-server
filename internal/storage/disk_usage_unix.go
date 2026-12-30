@@ -5,7 +5,7 @@ package storage
 import "syscall"
 
 // Usage 通过数据根目录的文件描述符查询所在文件系统，避免使用外部命令或暴露路径。
-func (d Disk) Usage() (*DiskUsage, error) {
+func (d *Disk) Usage() (*DiskUsage, error) {
 	root, err := d.root.Open(".")
 	if err != nil {
 		return nil, err

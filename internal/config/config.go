@@ -18,8 +18,16 @@ type LogConfig struct {
 	APIToken      string `yaml:"api_token"`
 }
 
+// StorageConfig 控制单文件字节上限、磁盘保留空间和上传并发。
+type StorageConfig struct {
+	MaxFileBytes         int64 `yaml:"max_file_bytes"`
+	MinFreeBytes         int64 `yaml:"min_free_bytes"`
+	MaxConcurrentUploads int   `yaml:"max_concurrent_uploads"`
+}
+
 // Config 保存启动时生效的服务配置。
 type Config struct {
+	Storage        StorageConfig
 	Log            LogConfig
 	Listen         string
 	HTTPSListen    string `yaml:"https_listen"`
@@ -35,6 +43,7 @@ type Config struct {
 // Load 按默认值、配置文件、环境变量的顺序加载并检查参数。
 func Load() (Config, error) {
 	c := Config{Log: LogConfig{Dir: "./logs", RetentionDays: 30}, Listen: "127.0.0.1:18080", Data: "./data", Timeout: 5 * time.Minute}
+	c.Storage = StorageConfig{MaxFileBytes: 512 << 20, MinFreeBytes: 1 << 30, MaxConcurrentUploads: 3}
 	file, explicit := os.LookupEnv("DAV_CONFIG")
 	if !explicit {
 		file = "config.yaml"
@@ -59,6 +68,9 @@ func Load() (Config, error) {
 		if v, ok := os.LookupEnv(key); ok {
 			*dst = v
 		}
+	}
+	if err := c.Storage.loadLimits(); err != nil {
+		return c, err
 	}
 	if v, ok := os.LookupEnv("DAV_LOG_RETENTION_DAYS"); ok {
 		c.Log.RetentionDays, err = strconv.Atoi(v)
@@ -123,4 +135,31 @@ func strong(p string) bool {
 		}
 	}
 	return len(classes) >= 3
+}
+
+// loadLimits 校验最终生效的上传限制，避免零值或数值溢出关闭保护。
+func (s *StorageConfig) loadLimits() error {
+	for key, dst := range map[string]*int64{"DAV_MAX_FILE_BYTES": &s.MaxFileBytes, "DAV_MIN_FREE_BYTES": &s.MinFreeBytes} {
+		if raw, ok := os.LookupEnv(key); ok {
+			n, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil {
+				return errors.New(key + " 必须为整数字节数")
+			}
+			*dst = n
+		}
+		if *dst < 1 || *dst > 1<<60 {
+			return errors.New(key + " 必须在 1 到 2^60 字节之间")
+		}
+	}
+	if raw, ok := os.LookupEnv("DAV_MAX_CONCURRENT_UPLOADS"); ok {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return errors.New("DAV_MAX_CONCURRENT_UPLOADS 必须为整数")
+		}
+		s.MaxConcurrentUploads = n
+	}
+	if s.MaxConcurrentUploads < 1 || s.MaxConcurrentUploads > 1024 {
+		return errors.New("并发上传限制须在 1 到 1024 之间")
+	}
+	return nil
 }

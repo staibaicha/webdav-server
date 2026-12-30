@@ -1,4 +1,4 @@
-package server
+package handler
 
 import (
 	"context"
@@ -12,35 +12,33 @@ import (
 	"webdav-server/internal/storage"
 )
 
-const statusAPIPath = "/__status"
-
-type listenerStatus struct {
+type ListenerStatus struct {
 	Protocol string `json:"protocol"`
 	Port     int    `json:"port"`
 }
 
-type statusAPI struct {
+type Status struct {
 	disk      *storage.Disk
 	started   time.Time
-	listeners []listenerStatus
+	listeners []ListenerStatus
 	version   string
 	commit    string
 }
 
-type statusResponse struct {
+type StatusResponse struct {
 	Status        string           `json:"status"`
 	StartedAt     time.Time        `json:"started_at"`
 	UptimeSeconds int64            `json:"uptime_seconds"`
-	Listeners     []listenerStatus `json:"listeners"`
+	Listeners     []ListenerStatus `json:"listeners"`
 	Version       string           `json:"version,omitempty"`
 	Commit        string           `json:"commit,omitempty"`
 	storage.Inventory
 	Disk *storage.DiskUsage `json:"disk"`
 }
 
-// newStatusAPI 记录服务启动时间及编译版本，不保留配置内容或凭据。
-func newStatusAPI(disk *storage.Disk) *statusAPI {
-	a := &statusAPI{disk: disk, started: time.Now(), listeners: []listenerStatus{}}
+// NewStatus 记录实际端口、服务启动时间及编译版本。
+func NewStatus(disk *storage.Disk, c config.Config, listeners []net.Listener) *Status {
+	a := &Status{disk: disk, started: time.Now(), listeners: []ListenerStatus{}}
 	if info, ok := debug.ReadBuildInfo(); ok {
 		if info.Main.Version != "(devel)" {
 			a.version = info.Main.Version
@@ -52,11 +50,12 @@ func newStatusAPI(disk *storage.Disk) *statusAPI {
 			}
 		}
 	}
+	a.setListeners(c, listeners)
 	return a
 }
 
 // setListeners 从已绑定监听器取得实际端口，不返回内部地址或证书路径。
-func (a *statusAPI) setListeners(c config.Config, listeners []net.Listener) {
+func (a *Status) setListeners(c config.Config, listeners []net.Listener) {
 	for i, ln := range listeners {
 		addr, ok := ln.Addr().(*net.TCPAddr)
 		if !ok {
@@ -66,12 +65,16 @@ func (a *statusAPI) setListeners(c config.Config, listeners []net.Listener) {
 		if i == 0 && c.HTTPSListen != "" {
 			protocol = "https"
 		}
-		a.listeners = append(a.listeners, listenerStatus{Protocol: protocol, Port: addr.Port})
+		a.listeners = append(a.listeners, ListenerStatus{Protocol: protocol, Port: addr.Port})
 	}
 }
 
-// serve 在认证完成后查询只读清单和磁盘空间，返回聚合状态 JSON。
-func (a *statusAPI) serve(w http.ResponseWriter, r *http.Request) {
+// Get 查询只读清单和磁盘空间，返回聚合状态 JSON。
+func (a *Status) Get(w http.ResponseWriter, r *http.Request) {
+	if a.disk == nil {
+		http.Error(w, "Status unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	inventory, err := a.disk.Snapshot(ctx)
@@ -80,7 +83,7 @@ func (a *statusAPI) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	disk, _ := a.disk.Usage() // 容量查询不可用时返回 null，不影响文件清单。
-	result := statusResponse{Status: "running", StartedAt: a.started.UTC(), UptimeSeconds: int64(time.Since(a.started) / time.Second), Listeners: a.listeners, Version: a.version, Commit: a.commit, Inventory: inventory, Disk: disk}
+	result := StatusResponse{Status: "running", StartedAt: a.started.UTC(), UptimeSeconds: int64(time.Since(a.started) / time.Second), Listeners: a.listeners, Version: a.version, Commit: a.commit, Inventory: inventory, Disk: disk}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(result)
 }
