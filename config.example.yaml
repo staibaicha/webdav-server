@@ -15,4 +15,4 @@ trusted_proxies: [] # 同机反代示例 ["127.0.0.1/32", "::1/128"]
 log:
   dir: "./logs"
   retention_days: 30
-  api_token: "" # 默认关闭；启用时使用独立随机令牌（至少 32 字节）
+  api_token: "" # 默认关闭日志和状态 API；启用时使用独立随机令牌（至少 32 字节）

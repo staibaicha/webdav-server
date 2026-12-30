@@ -31,14 +31,18 @@ type service struct {
 	logs        *logAPI
 }
 
-// newService 初始化单用户认证、进程内 WebDAV 锁和可选日志接口。
+// newService 初始化单用户认证、进程内 WebDAV 锁和可选只读监控接口。
 func newService(c config.Config, fs webdav.FileSystem, logRoot *os.Root) *service {
-	return &service{
+	s := &service{
 		credentials: sha256.Sum256([]byte(c.Username + ":" + c.Password)),
 		proxies:     c.TrustedProxies,
 		logs:        newLogAPI(c.Log, logRoot),
 		dav:         &webdav.Handler{FileSystem: fs, LockSystem: webdav.NewMemLS()},
 	}
+	if disk, ok := fs.(*storage.Disk); ok && s.logs != nil {
+		s.logs.status = newStatusAPI(disk)
+	}
+	return s
 }
 
 // ServeHTTP 统一记录访问日志，并按请求路径分别执行日志或 WebDAV 认证。
@@ -169,9 +173,13 @@ func bind(c config.Config) ([]net.Listener, error) {
 	return listeners, nil
 }
 
-// serve 共享 WebDAV 认证与锁及日志根目录，退出时统一等待在途请求。
+// serve 共享 WebDAV 认证与锁及只读监控接口，退出时统一等待在途请求。
 func serve(ctx context.Context, c config.Config, fs webdav.FileSystem, logRoot *os.Root, listeners []net.Listener) error {
-	srv := http.Server{Handler: newService(c, fs, logRoot), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: c.Timeout, WriteTimeout: c.Timeout, IdleTimeout: time.Minute}
+	handler := newService(c, fs, logRoot)
+	if handler.logs != nil && handler.logs.status != nil {
+		handler.logs.status.setListeners(c, listeners)
+	}
+	srv := http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: c.Timeout, WriteTimeout: c.Timeout, IdleTimeout: time.Minute}
 	done := make(chan error, len(listeners))
 	for _, ln := range listeners {
 		log.Printf("WebDAV 监听 %s", ln.Addr())

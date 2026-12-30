@@ -60,7 +60,7 @@ For each field, environment variables take precedence over `config.yaml` in the 
 | data | DAV_DATA | ./data |
 | log.dir | DAV_LOG_DIR | ./logs |
 | log.retention_days | DAV_LOG_RETENTION_DAYS | 30; range 1–30 |
-| log.api_token | DAV_LOG_API_TOKEN | Empty; read-only log API disabled |
+| log.api_token | DAV_LOG_API_TOKEN | Empty; read-only log and status APIs disabled |
 | timeout | DAV_TIMEOUT | 5m; read/write timeout, e.g. 30s or 10m |
 | username | DAV_USERNAME | Required |
 | password | DAV_PASSWORD | Required |
@@ -94,7 +94,7 @@ Disabled by default. To enable it, set `log.api_token` in the protected configur
 
 Both require `Authorization: Bearer <token>`. Only GET is supported; invalid or missing tokens return 401, repeated invalid tokens may return 429, other methods return 405, and missing/invalid/out-of-retention dates return 404. The API accepts only HTTPS (403 otherwise), either direct TLS or a configured trusted reverse proxy that overwrites `X-Forwarded-Proto` with the original request scheme. Use encrypted proxy-to-origin transport whenever possible; never send the token over public plaintext HTTP. The API does not accept WebDAV Basic Auth, cannot access backup files, rejects symlinks, and returns `Cache-Control: no-store, private`. Do not override this policy in a reverse proxy or CDN. Keep the dedicated log directory writable only by trusted service administrators. Logs may contain private filenames and IP addresses; restrict token access accordingly.
 
-When enabled, `/__logs` and `/__logs/…` are reserved for the API; do not use this prefix for WebDAV files. When disabled, existing WebDAV paths are unchanged. The API lists and reads only valid, retained, regular `webdav-YYYY-MM-DD.log` files from the same directory used for log rotation. The current day's response is a snapshot at the start of the read, so later additions are visible on the next request. No write/delete endpoints are provided.
+When enabled, `/__logs`, `/__logs/…`, and `/__status` are reserved for the monitoring APIs; do not use these paths for WebDAV files. When disabled, existing WebDAV paths are unchanged. The API lists and reads only valid, retained, regular `webdav-YYYY-MM-DD.log` files from the same directory used for log rotation. The current day's response is a snapshot at the start of the read, so later additions are visible on the next request. No write/delete endpoints are provided.
 
 Example (replace the hostname; read the token from protected storage or enter it without echo):
 
@@ -104,6 +104,29 @@ printf 'Authorization: Bearer %s\n' "$LOG_API_TOKEN" | curl -fsS --header @- htt
 printf 'Authorization: Bearer %s\n' "$LOG_API_TOKEN" | curl -fsS --header @- https://dav.example.com/__logs/2026-12-30
 unset LOG_API_TOKEN
 ```
+
+## Optional read-only status API
+
+`GET /__status` uses the same `log.api_token`, HTTPS requirement, Bearer authentication, shared failure rate limiter, and no-store policy as the log API. No separate token or configuration is required. Example:
+
+```sh
+printf 'Authorization: Bearer %s\n' "$LOG_API_TOKEN" | curl -fsS --header @- https://dav.example.com/__status
+```
+
+The JSON response includes:
+
+| Field | Meaning |
+|---|---|
+| `status`, `started_at`, `uptime_seconds` | `running`, service start time (UTC), seconds since starting the HTTP service |
+| `listeners` | Array of `{ "protocol": "https", "port": 8443 }` objects for actual bound ports; no private addresses |
+| `version`, `commit` | Build version / Git revision when available (otherwise omitted) |
+| `files` | Recursive inventory of ordinary files and directories in the WebDAV data root: `{ "path": "backups/example.zip", "size_bytes": 1234, "modified_at": "2026-12-30T12:00:00Z", "is_dir": false }` |
+| `file_count`, `total_size_bytes` | Count and sum of regular file sizes, excluding directories |
+| `latest_file_modified_at` | Latest file modification time, or `null` |
+| `latest_backup_at`, `latest_sync_at` | Latest file modification times under `backups/` (excluding `backups/sync/`) and `backups/sync/`, respectively, or `null` |
+| `disk` | `{ "total_bytes": ..., "available_bytes": ... }` for the data filesystem on Linux/macOS; `null` if unavailable or unsupported |
+
+All paths are relative to the configured data root; directories have size zero. The inventory skips symlinks, special files, and internal in-flight upload files. It never reads backup contents or returns configuration, credentials, certificates or absolute server paths. Times reflect file metadata, not proof that a sync succeeded. Results are a point-in-time scan, not a transactionally consistent snapshot during concurrent changes. The server returns 503 if the scan fails, exceeds 100,000 entries, or exceeds its 10-second scan budget. Keep the data directory dedicated to WebDAV files. Protect the token and fetch status server-side because file names are private.
 
 ## Access logs, authentication protection, and uploads
 

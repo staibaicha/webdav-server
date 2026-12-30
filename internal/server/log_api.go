@@ -24,6 +24,7 @@ type logAPI struct {
 	days     int
 	token    [32]byte
 	attempts limiter
+	status   *statusAPI
 }
 
 // newLogAPI 只在配置独立令牌且日志根目录可用时启用接口，不保存明文令牌。
@@ -34,9 +35,9 @@ func newLogAPI(c config.LogConfig, root *os.Root) *logAPI {
 	return &logAPI{root: root, days: c.RetentionDays, token: sha256.Sum256([]byte(c.APIToken))}
 }
 
-// isLogAPIPath 仅在启用时保留日志 API 路径，不改变其他 WebDAV 路径。
+// isLogAPIPath 仅在启用时保留只读监控路径，不改变其他 WebDAV 路径。
 func isLogAPIPath(path string) bool {
-	return path == logAPIPath || strings.HasPrefix(path, logAPIPath+"/")
+	return path == statusAPIPath || path == logAPIPath || strings.HasPrefix(path, logAPIPath+"/")
 }
 
 // secureRequest 仅信任 TLS 或明确配置的直连代理提供的 HTTPS 标记。
@@ -56,7 +57,7 @@ func (s *service) secureRequest(r *http.Request) bool {
 	return false
 }
 
-// serve 独立校验只读令牌和请求方法，禁止缓存及未经 HTTPS 的读取。
+// serve 为日志和状态接口共享独立只读令牌、失败限流及 HTTPS 校验。
 func (a *logAPI) serve(w http.ResponseWriter, r *http.Request, ip netip.Addr, secure bool) {
 	w.Header().Set("Cache-Control", "no-store, private")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -81,6 +82,14 @@ func (a *logAPI) serve(w http.ResponseWriter, r *http.Request, ip netip.Addr, se
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if r.URL.Path == statusAPIPath {
+		if a.status == nil {
+			http.Error(w, "Status unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		a.status.serve(w, r)
 		return
 	}
 	now := time.Now()
