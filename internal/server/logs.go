@@ -25,7 +25,7 @@ type dailyLog struct {
 
 // startLogs 启用控制台和文件双写，服务退出时恢复原日志输出。
 func startLogs(c config.Config) (func(), error) {
-	if err := os.MkdirAll(c.Log.Dir, 0700); err != nil {
+	if err := os.MkdirAll(c.Log.Dir, 0750); err != nil {
 		return nil, err
 	}
 	// 检查真实目录及其祖先，避免通过符号链接或大小写别名暴露日志。
@@ -123,7 +123,7 @@ func (d *dailyLog) rotate(now time.Time) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	f, err := d.root.OpenFile(name, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	f, err := d.root.OpenFile(name, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0640)
 	if err != nil {
 		return err
 	}

@@ -79,7 +79,7 @@ log:
 
 Logs are written to `logs/webdav-YYYY-MM-DD.log` using the process's local date (UTC by default in the container). Restarts on the same date append to the existing file. Access and upload result logs share this file and are also written to standard error. Cleanup runs at startup and at midnight every day, even when idle. By default, today and the preceding 29 calendar days are retained. Logs that expire during downtime are removed on the next startup. Cleanup only removes regular files at the top level with the specified filename pattern and a valid date; it does not process subdirectories or symbolic links. Do not store unrelated files with matching names in this directory.
 
-New directories have permissions no broader than 0700, and new log files no broader than 0600. The server fails to start if the log directory is unavailable. Runtime write and cleanup errors are reported on the console. The retention policy applies only to the application's own log files; configure separate retention for console copies collected by Docker or the operating system.
+New log directories have permissions no broader than 0750, and new log files no broader than 0640, subject to the process umask. Existing permissions are unchanged; grant access only to a trusted log-reading group. The server fails to start if the log directory is unavailable. Runtime write and cleanup errors are reported on the console. The retention policy applies only to the application's own log files; configure separate retention for console copies collected by Docker or the operating system.
 
 ## Access logs, authentication protection, and uploads
 

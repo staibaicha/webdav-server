@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -101,5 +102,66 @@ func TestLogOutput(t *testing.T) {
 	if stop, err := startLogs(c); err == nil {
 		stop()
 		t.Fatal("日志可通过 WebDAV 访问")
+	}
+}
+
+// TestLogPermissions 验证日志目录和新日志允许同组只读，重启不改变旧日志权限。
+func TestLogPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不支持 Unix 文件模式")
+	}
+	c := config.Config{Data: t.TempDir(), Log: config.LogConfig{Dir: filepath.Join(t.TempDir(), "logs"), RetentionDays: 30}}
+	stop, err := startLogs(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	path := filepath.Join(c.Log.Dir, time.Now().Format(logLayout))
+	// 通过同一进程创建探测目录和文件，取得 umask 对新权限的实际限制。
+	probeDir := filepath.Join(t.TempDir(), "probe")
+	if err := os.Mkdir(probeDir, 0777); err != nil {
+		t.Fatal(err)
+	}
+	probeFile := filepath.Join(probeDir, "file")
+	if err := os.WriteFile(probeFile, nil, 0666); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		path  string
+		probe string
+		mode  os.FileMode
+	}{{c.Log.Dir, probeDir, 0750}, {path, probeFile, 0640}} {
+		info, err := os.Stat(want.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe, err := os.Stat(want.probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected := want.mode & probe.Mode().Perm()
+		if mode := info.Mode().Perm(); mode != expected {
+			t.Fatalf("%s 权限为 %04o，期望 %04o", want.path, mode, expected)
+		}
+	}
+	if err := os.Chmod(c.Log.Dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stop, err = startLogs(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	for name, expected := range map[string]os.FileMode{path: 0600, c.Log.Dir: 0700} {
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != expected {
+			t.Fatalf("重启改变已有日志权限：%s 为 %04o", name, mode)
+		}
 	}
 }
