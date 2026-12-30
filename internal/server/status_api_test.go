@@ -172,3 +172,51 @@ func TestStatusDisabled(t *testing.T) {
 		t.Fatal("禁用时 WebDAV 路由改变", w.Code)
 	}
 }
+
+// TestMonitoringAccessLog 验证三个接口的请求均写入每日文件，且不会泄漏令牌或任意路径。
+func TestMonitoringAccessLog(t *testing.T) {
+	data := t.TempDir()
+	disk, err := storage.Open(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer disk.Close()
+	c := config.Config{Data: data, Username: "test", Password: rand.Text() + "Aa9", Log: config.LogConfig{Dir: filepath.Join(t.TempDir(), "logs"), RetentionDays: 30, APIToken: rand.Text() + rand.Text()}}
+	root, stop, err := startLogs(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	s := newService(c, disk, root)
+	day := time.Now().Format(logDateLayout)
+	for _, route := range []struct {
+		path, token string
+		code        int
+	}{{"/__logs", c.Log.APIToken, 200}, {"/__logs/" + day, c.Log.APIToken, 200}, {"/__status", c.Log.APIToken, 200}, {"/__status", "bad_token_do_not_log", 401}, {"/__logs/private_path_do_not_log?secret=xyz", c.Log.APIToken, 404}} {
+		r := httptest.NewRequest("GET", "https://example.com"+route.path, nil)
+		r.Header.Set("Authorization", "Bearer "+route.token)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != route.code {
+			t.Fatal("接口响应错误", w.Code)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(c.Log.Dir, "webdav-"+day+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := string(b)
+	for endpoint, count := range map[string]int{"log_list": 1, "log_read": 2, "status": 2} {
+		if strings.Count(logs, " endpoint="+endpoint+"\n") != count {
+			t.Fatal("缺少接口日志", endpoint)
+		}
+	}
+	for _, secret := range []string{c.Log.APIToken, "bad_token_do_not_log", "private_path_do_not_log", "secret=xyz"} {
+		if strings.Contains(logs, secret) {
+			t.Fatal("日志泄漏凭据或路径")
+		}
+	}
+	if !strings.Contains(logs, "status=401") || !strings.Contains(logs, "status=404") {
+		t.Fatal("缺少失败日志")
+	}
+}

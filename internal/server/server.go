@@ -45,12 +45,23 @@ func newService(c config.Config, fs webdav.FileSystem, logRoot *os.Root) *servic
 	return s
 }
 
-// ServeHTTP 统一记录访问日志，并按请求路径分别执行日志或 WebDAV 认证。
+// ServeHTTP 统一记录访问日志，并按请求路径分别执行监控或 WebDAV 认证。
 func (s *service) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	ip := s.clientIP(r)
 	w := &response{ResponseWriter: out}
-	// 不记录路径、查询参数、用户名、凭据或请求正文。
+	// 仅记录固定监控路由标识，不记录实际路径、查询参数、用户名、令牌或请求正文。
+	endpoint := ""
+	if s.logs != nil {
+		switch {
+		case r.URL.Path == statusAPIPath:
+			endpoint = "status"
+		case r.URL.Path == logAPIPath:
+			endpoint = "log_list"
+		case isLogAPIPath(r.URL.Path):
+			endpoint = "log_read"
+		}
+	}
 	defer func() {
 		code := w.status
 		if code == 0 {
@@ -60,9 +71,13 @@ func (s *service) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		if r.TLS != nil {
 			scheme = "https"
 		}
-		log.Printf("access ip=%s scheme=%s method=%.24q status=%d response_bytes=%d duration_ms=%d", ip, scheme, r.Method, code, w.bytes, time.Since(start).Milliseconds())
+		suffix := ""
+		if endpoint != "" {
+			suffix = " endpoint=" + endpoint
+		}
+		log.Printf("access ip=%s scheme=%s method=%.24q status=%d response_bytes=%d duration_ms=%d%s", ip, scheme, r.Method, code, w.bytes, time.Since(start).Milliseconds(), suffix)
 	}()
-	if s.logs != nil && isLogAPIPath(r.URL.Path) {
+	if endpoint != "" {
 		s.logs.serve(w, r, ip, s.secureRequest(r))
 		return
 	}

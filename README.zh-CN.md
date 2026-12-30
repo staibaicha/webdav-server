@@ -130,10 +130,11 @@ printf 'Authorization: Bearer %s\n' "$LOG_API_TOKEN" | curl -fsS --header @- htt
 
 ## 访问日志、登录保护和上传
 
-每个请求结束后向标准错误输出一条访问日志。直接运行可在终端查看，Compose 使用 `docker compose logs -f dav`。记录时间、客户端 IP、协议、方法、状态码、响应体字节数和耗时，不记录文件名、路径、查询参数、账号、认证头和正文。日志含 IP，请限制读取权限。
+每个请求结束后向标准错误输出一条访问日志。直接运行可在终端查看，Compose 使用 `docker compose logs -f dav`。记录时间、客户端 IP、协议、方法、状态码、响应体字节数和耗时，不记录文件名、路径、查询参数、账号、认证头和正文。日志含 IP，请限制读取权限。只读监控请求（含鉴权失败）也会写入同一个当日日志文件，追加固定标识 `endpoint=log_list`、`endpoint=log_read` 或 `endpoint=status`，不记录实际 URL 路径、令牌或请求正文。日志读取请求本身会在响应结束后记入文件，下次读取可见。
 
 ```text
 access ip=192.0.2.8 scheme=https method="PUT" status=201 response_bytes=7 duration_ms=32
+access ip=192.0.2.8 scheme=https method="GET" status=200 response_bytes=512 duration_ms=2 endpoint=status
 ```
 
 通过认证的 PUT 另写一条文件结果日志。只有临时文件同步、关闭并原子替换成功后才记录成功。失败时显示已写入临时文件的数据量和脱敏原因。大小按 1024 进位，耗时从请求开始计时。未通过认证或触发限流的请求只记访问日志。文件日志包含 WebDAV 路径及文件名，请限制日志访问。

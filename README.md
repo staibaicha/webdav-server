@@ -130,10 +130,11 @@ All paths are relative to the configured data root; directories have size zero. 
 
 ## Access logs, authentication protection, and uploads
 
-An access log entry is written to standard error after each request. For direct execution, view the terminal output; with Compose, use `docker compose logs -f dav`. Entries include the time, client IP, protocol, method, status code, response body size, and duration. Filenames, paths, query parameters, usernames, authentication headers, and request bodies are excluded. Restrict access to logs because they contain IP addresses.
+An access log entry is written to standard error after each request. For direct execution, view the terminal output; with Compose, use `docker compose logs -f dav`. Entries include the time, client IP, protocol, method, status code, response body size, and duration. Filenames, paths, query parameters, usernames, authentication headers, and request bodies are excluded. Restrict access to logs because they contain IP addresses. Read-only monitoring requests, including failed authentication, are also logged to the same daily file with a fixed `endpoint=log_list`, `endpoint=log_read`, or `endpoint=status` label; real URL paths, tokens, and request bodies are never recorded. The log-read request itself appears after its response snapshot, on the next read.
 
 ```text
 access ip=192.0.2.8 scheme=https method="PUT" status=201 response_bytes=7 duration_ms=32
+access ip=192.0.2.8 scheme=https method="GET" status=200 response_bytes=512 duration_ms=2 endpoint=status
 ```
 
 Authenticated PUT requests also generate a file upload result log in Chinese. Success is recorded only after the temporary file is synchronized, closed, and atomically replaces the destination. On failure, the entry includes the amount of data written to the temporary file and a sanitized failure reason. Sizes use units based on 1024 bytes; duration is measured from the start of the request. Requests that fail authentication or are rate-limited only generate access logs. Upload result logs contain WebDAV paths and filenames, so restrict access to them.
