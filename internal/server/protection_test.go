@@ -27,7 +27,7 @@ func TestAtomicPUT(t *testing.T) {
 	}
 	defer fs.Close()
 	c := config.Config{Username: "test", Password: rand.Text()}
-	s := newService(c, fs)
+	s := newService(c, fs, nil)
 	// 按指定长度提交模拟数据，覆盖未知长度和读取异常。
 	put := func(path string, reader io.Reader, length int64) int {
 		r := httptest.NewRequest("PUT", path, reader)
@@ -77,7 +77,7 @@ func TestAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fs.Close()
-	s := newService(c, fs)
+	s := newService(c, fs, nil)
 	// 只允许配置中的代理提供转发地址。
 	send := func(peer, pass string, want int) {
 		r := httptest.NewRequest("GET", "/private-file?token=private-query", nil)
@@ -151,7 +151,7 @@ func TestUploadLog(t *testing.T) {
 	}
 	defer fs.Close()
 	c := config.Config{Username: "private-user", Password: rand.Text()}
-	s := newService(c, fs)
+	s := newService(c, fs, nil)
 	for _, step := range []struct {
 		path   string
 		length int64

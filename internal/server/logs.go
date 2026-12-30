@@ -23,31 +23,31 @@ type dailyLog struct {
 	file *os.File
 }
 
-// startLogs 启用控制台和文件双写，服务退出时恢复原日志输出。
-func startLogs(c config.Config) (func(), error) {
+// startLogs 启用控制台和文件双写，返回已校验的日志根目录并在服务退出时恢复原输出。
+func startLogs(c config.Config) (*os.Root, func(), error) {
 	if err := os.MkdirAll(c.Log.Dir, 0750); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// 检查真实目录及其祖先，避免通过符号链接或大小写别名暴露日志。
 	data, err := os.Stat(c.Data)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	dir, err := filepath.Abs(c.Log.Dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	dir, err = filepath.EvalSymlinks(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for p := dir; ; p = filepath.Dir(p) {
 		info, err := os.Stat(p)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if os.SameFile(data, info) {
-			return nil, errors.New("日志目录不能位于 WebDAV 数据目录内")
+			return nil, nil, errors.New("日志目录不能位于 WebDAV 数据目录内")
 		}
 		if p == filepath.Dir(p) {
 			break
@@ -55,12 +55,12 @@ func startLogs(c config.Config) (func(), error) {
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	d := &dailyLog{root: root, days: c.Log.RetentionDays}
 	if err = d.rotate(time.Now()); err != nil {
 		root.Close()
-		return nil, err
+		return nil, nil, err
 	}
 	prev := log.Writer()
 	log.SetOutput(io.MultiWriter(d, prev))
@@ -86,7 +86,7 @@ func startLogs(c config.Config) (func(), error) {
 		}
 	}()
 	// 等待定时任务停止后关闭文件，避免与轮转并发。
-	return func() {
+	return root, func() {
 		log.SetOutput(prev)
 		close(stop)
 		<-done

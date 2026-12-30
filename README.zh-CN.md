@@ -60,6 +60,7 @@ curl -i -u webdav -X PROPFIND -H 'Depth: 1' http://127.0.0.1:18080/
 | data | DAV_DATA | ./data |
 | log.dir | DAV_LOG_DIR | ./logs |
 | log.retention_days | DAV_LOG_RETENTION_DAYS | 30，允许 1 至 30 |
+| log.api_token | DAV_LOG_API_TOKEN | 空，关闭只读日志接口 |
 | timeout | DAV_TIMEOUT | 5m，读写超时，可用 30s、10m 等 |
 | username | DAV_USERNAME | 必填 |
 | password | DAV_PASSWORD | 必填 |
@@ -75,11 +76,34 @@ curl -i -u webdav -X PROPFIND -H 'Depth: 1' http://127.0.0.1:18080/
 log:
   dir: "./logs"
   retention_days: 30
+  api_token: ""
 ```
 
 服务按进程本地日期写入 `logs/webdav-YYYY-MM-DD.log`（默认容器按 UTC），同日重启追加。访问记录和上传结果共用该文件，同时输出到标准错误。启动及每天午夜清理，空闲时也执行。保留今天和之前 29 个自然日，停机期间到期的日志在下次启动时清理。仅清理目录第一层日期有效且符合上述文件名的普通文件，不处理子目录和符号链接。不要在此目录存放同名的其他文件。
 
 新日志目录权限最多 0750，新日志文件最多 0640，实际权限受进程 umask 影响。已有权限不变，仅向可信的日志读取组授予访问权限。日志目录不可用时启动失败，运行中写入或清理异常会在控制台提示。应用的保留期只适用于自己的日志文件，Docker 和系统收集的控制台副本需单独设置保留策略。
+
+## 可选的只读日志 API
+
+默认关闭。在受保护的配置文件中设置 `log.api_token`（或服务环境变量 `DAV_LOG_API_TOKEN`）即可启用。令牌必须独立于 WebDAV 凭据，至少 32 个无空白可打印 ASCII 字符，建议使用 `openssl rand -hex 32` 生成 32 随机字节。重启生效。令牌仅存放在服务端的受保护配置或采集侧密钥存储中，不要放入公开网页、浏览器 JavaScript、URL、仓库或日志。
+
+| 请求 | 返回 |
+|---|---|
+| `GET /__logs` | 可用日期 JSON 数组，按日期倒序（例如 `["2026-12-30","2026-12-29"]`） |
+| `GET /__logs/YYYY-MM-DD` | 完整原始日志快照，`text/plain; charset=utf-8` |
+
+两个接口均使用请求头 `Authorization: Bearer <token>`。仅支持 GET；缺少或错误令牌返回 401，多次失败可能返回 429，其他方法返回 405，日期非法、不存在或超出保留期返回 404。仅允许 HTTPS（否则返回 403），支持直接 TLS 或已配置的可信反向代理；该代理必须覆盖 `X-Forwarded-Proto` 为外部请求的实际协议。建议代理到源站也使用加密连接；不要在公网明文 HTTP 传输令牌。接口不接受 WebDAV Basic Auth，不能访问备份文件，拒绝符号链接，并返回 `Cache-Control: no-store, private`。反向代理/CDN 不得覆盖禁止缓存的策略。日志目录只能由可信服务管理者写入。日志可能包含文件路径及 IP，务必限制令牌访问权限。
+
+启用后 `/__logs` 及 `/__logs/…` 为接口专用路径，不要将同名前缀用于 WebDAV 文件；关闭时原 WebDAV 路径不变。接口只列出和读取日志轮转使用的独立根目录中日期有效、在保留范围内的普通 `webdav-YYYY-MM-DD.log` 文件。当日日志按打开时的完整快照返回，后续追加将在下次请求可见，不提供写入/删除接口。
+
+调用示例（替换实际域名，从受保护的存储读取或无回显输入令牌）：
+
+```sh
+read -r -s LOG_API_TOKEN
+printf 'Authorization: Bearer %s\n' "$LOG_API_TOKEN" | curl -fsS --header @- https://dav.example.com/__logs
+printf 'Authorization: Bearer %s\n' "$LOG_API_TOKEN" | curl -fsS --header @- https://dav.example.com/__logs/2026-12-30
+unset LOG_API_TOKEN
+```
 
 ## 访问日志、登录保护和上传
 

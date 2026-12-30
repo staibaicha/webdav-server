@@ -89,7 +89,7 @@ func checkDAV(t *testing.T, c config.Config, roots *x509.CertPool) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	// 在后台运行服务，退出时检查是否优雅关闭。
-	go func() { done <- serve(ctx, c, fs, listeners) }()
+	go func() { done <- serve(ctx, c, fs, nil, listeners) }()
 	// 先停止服务再释放磁盘句柄。
 	defer func() {
 		cancel()

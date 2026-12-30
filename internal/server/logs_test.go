@@ -78,7 +78,7 @@ func TestLogOutput(t *testing.T) {
 	log.SetOutput(&buf)
 	c := config.Config{Data: t.TempDir(), Log: config.LogConfig{Dir: filepath.Join(t.TempDir(), "logs"), RetentionDays: 1}}
 	for range 2 {
-		stop, err := startLogs(c)
+		_, stop, err := startLogs(c)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -94,12 +94,12 @@ func TestLogOutput(t *testing.T) {
 	if err := os.Symlink(path, filepath.Join(c.Log.Dir, time.Now().Format(logLayout))); err != nil {
 		t.Fatal(err)
 	}
-	if stop, err := startLogs(c); err == nil {
+	if _, stop, err := startLogs(c); err == nil {
 		stop()
 		t.Fatal("误写入符号链接")
 	}
 	c.Log.Dir = filepath.Join(c.Data, "logs")
-	if stop, err := startLogs(c); err == nil {
+	if _, stop, err := startLogs(c); err == nil {
 		stop()
 		t.Fatal("日志可通过 WebDAV 访问")
 	}
@@ -111,7 +111,7 @@ func TestLogPermissions(t *testing.T) {
 		t.Skip("Windows 不支持 Unix 文件模式")
 	}
 	c := config.Config{Data: t.TempDir(), Log: config.LogConfig{Dir: filepath.Join(t.TempDir(), "logs"), RetentionDays: 30}}
-	stop, err := startLogs(c)
+	_, stop, err := startLogs(c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestLogPermissions(t *testing.T) {
 	if err := os.Chmod(path, 0600); err != nil {
 		t.Fatal(err)
 	}
-	stop, err = startLogs(c)
+	_, stop, err = startLogs(c)
 	if err != nil {
 		t.Fatal(err)
 	}

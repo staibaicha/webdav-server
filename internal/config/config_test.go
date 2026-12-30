@@ -98,7 +98,7 @@ func TestListeners(t *testing.T) {
 
 // TestLogConfig 验证旧配置默认值及日志保留上限。
 func TestLogConfig(t *testing.T) {
-	for _, key := range []string{"DAV_LOG_DIR", "DAV_LOG_RETENTION_DAYS", "DAV_HTTPS_LISTEN", "DAV_TLS_CERT", "DAV_TLS_KEY", "DAV_LISTEN", "DAV_DATA", "DAV_TIMEOUT"} {
+	for _, key := range []string{"DAV_LOG_DIR", "DAV_LOG_RETENTION_DAYS", "DAV_LOG_API_TOKEN", "DAV_HTTPS_LISTEN", "DAV_TLS_CERT", "DAV_TLS_KEY", "DAV_LISTEN", "DAV_DATA", "DAV_TIMEOUT"} {
 		t.Setenv(key, "")
 		if err := os.Unsetenv(key); err != nil {
 			t.Fatal(err)
@@ -112,7 +112,7 @@ func TestLogConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err := Load()
-	if err != nil || c.Log.Dir != "./logs" || c.Log.RetentionDays != 30 {
+	if err != nil || c.Log.Dir != "./logs" || c.Log.RetentionDays != 30 || c.Log.APIToken != "" {
 		t.Fatal("日志默认值异常", err)
 	}
 	if err := os.WriteFile(file, []byte("log: {dir: local, retention_days: 7}"), 0600); err != nil {
@@ -127,5 +127,42 @@ func TestLogConfig(t *testing.T) {
 		if _, err := Load(); err == nil {
 			t.Fatal("不应接受", s)
 		}
+	}
+}
+
+// TestLogAPIToken 验证独立令牌、配置覆盖和禁用行为，避免凭据复用。
+func TestLogAPIToken(t *testing.T) {
+	for _, key := range []string{"DAV_LOG_DIR", "DAV_LOG_RETENTION_DAYS", "DAV_HTTPS_LISTEN", "DAV_TLS_CERT", "DAV_TLS_KEY", "DAV_LISTEN", "DAV_DATA", "DAV_TIMEOUT", "DAV_LOG_API_TOKEN"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := t.TempDir() + "/config.yaml"
+	t.Setenv("DAV_CONFIG", file)
+	password := rand.Text() + rand.Text() + "aB3"
+	token := rand.Text() + rand.Text()
+	t.Setenv("DAV_USERNAME", "test")
+	t.Setenv("DAV_PASSWORD", password)
+	if err := os.WriteFile(file, []byte("log: {api_token: '"+token+"'}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := Load(); err != nil || c.Log.APIToken != token {
+		t.Fatal("令牌配置未生效", err)
+	}
+	for _, invalid := range []string{"short", password, "test:" + password, token + " space", token + "中"} {
+		t.Setenv("DAV_LOG_API_TOKEN", invalid)
+		if _, err := Load(); err == nil {
+			t.Fatal("接受了不安全令牌")
+		}
+	}
+	override := rand.Text() + rand.Text()
+	t.Setenv("DAV_LOG_API_TOKEN", override)
+	if c, err := Load(); err != nil || c.Log.APIToken != override {
+		t.Fatal("环境覆盖未生效", err)
+	}
+	t.Setenv("DAV_LOG_API_TOKEN", "")
+	if c, err := Load(); err != nil || c.Log.APIToken != "" {
+		t.Fatal("未禁用日志 API", err)
 	}
 }

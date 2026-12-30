@@ -11,10 +11,11 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// LogConfig 指定独立日志目录和保留天数。
+// LogConfig 指定独立日志目录、保留天数和可选的只读接口令牌。
 type LogConfig struct {
 	Dir           string
-	RetentionDays int `yaml:"retention_days"`
+	RetentionDays int    `yaml:"retention_days"`
+	APIToken      string `yaml:"api_token"`
 }
 
 // Config 保存启动时生效的服务配置。
@@ -52,8 +53,8 @@ func Load() (Config, error) {
 	for key, dst := range map[string]*string{
 		"DAV_LISTEN": &c.Listen, "DAV_HTTPS_LISTEN": &c.HTTPSListen,
 		"DAV_TLS_CERT": &c.TLSCert, "DAV_TLS_KEY": &c.TLSKey,
-		"DAV_LOG_DIR": &c.Log.Dir,
-		"DAV_DATA":    &c.Data, "DAV_USERNAME": &c.Username, "DAV_PASSWORD": &c.Password,
+		"DAV_LOG_DIR": &c.Log.Dir, "DAV_LOG_API_TOKEN": &c.Log.APIToken,
+		"DAV_DATA": &c.Data, "DAV_USERNAME": &c.Username, "DAV_PASSWORD": &c.Password,
 	} {
 		if v, ok := os.LookupEnv(key); ok {
 			*dst = v
@@ -67,6 +68,12 @@ func Load() (Config, error) {
 	}
 	if strings.TrimSpace(c.Log.Dir) == "" || c.Log.RetentionDays < 1 || c.Log.RetentionDays > 30 {
 		return c, errors.New("日志目录不能为空，保留天数必须在 1 到 30 之间")
+	}
+	if token := c.Log.APIToken; token != "" {
+		// 令牌独立于 WebDAV 凭据，仅允许至少 32 字节的可打印 ASCII 字符。
+		if len(token) < 32 || token == c.Password || token == c.Username+":"+c.Password || strings.IndexFunc(token, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+			return c, errors.New("日志 API 令牌须为独立的至少 32 字节无空白 ASCII 字符串")
+		}
 	}
 	if v, ok := os.LookupEnv("DAV_TIMEOUT"); ok {
 		c.Timeout, err = time.ParseDuration(v)

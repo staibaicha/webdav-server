@@ -21,7 +21,7 @@ func TestDAV(t *testing.T) {
 	}
 	defer root.Close()
 	c := config.Config{Username: "test", Password: rand.Text() + "aB3"}
-	s := newService(c, root)
+	s := newService(c, root, nil)
 	// 执行一次带可选认证的协议请求。
 	request := func(method, path, password string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader("payload"))

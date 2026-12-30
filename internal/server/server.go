@@ -28,18 +28,20 @@ type service struct {
 	proxies     []netip.Prefix
 	attempts    limiter
 	dav         *webdav.Handler
+	logs        *logAPI
 }
 
-// newService 初始化单用户认证和进程内 WebDAV 锁。
-func newService(c config.Config, fs webdav.FileSystem) *service {
+// newService 初始化单用户认证、进程内 WebDAV 锁和可选日志接口。
+func newService(c config.Config, fs webdav.FileSystem, logRoot *os.Root) *service {
 	return &service{
 		credentials: sha256.Sum256([]byte(c.Username + ":" + c.Password)),
 		proxies:     c.TrustedProxies,
+		logs:        newLogAPI(c.Log, logRoot),
 		dav:         &webdav.Handler{FileSystem: fs, LockSystem: webdav.NewMemLS()},
 	}
 }
 
-// ServeHTTP 统一执行认证限流、访问日志记录和上传保护。
+// ServeHTTP 统一记录访问日志，并按请求路径分别执行日志或 WebDAV 认证。
 func (s *service) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	ip := s.clientIP(r)
@@ -56,6 +58,10 @@ func (s *service) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		}
 		log.Printf("access ip=%s scheme=%s method=%.24q status=%d response_bytes=%d duration_ms=%d", ip, scheme, r.Method, code, w.bytes, time.Since(start).Milliseconds())
 	}()
+	if s.logs != nil && isLogAPIPath(r.URL.Path) {
+		s.logs.serve(w, r, ip, s.secureRequest(r))
+		return
+	}
 	u, p, ok := r.BasicAuth()
 	got := sha256.Sum256([]byte(u + ":" + p))
 	valid := ok && subtle.ConstantTimeCompare(got[:], s.credentials[:]) == 1
@@ -105,7 +111,7 @@ func (s *service) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	s.dav.ServeHTTP(w, r)
 }
 
-// Run 预检全部监听地址，再用同一服务处理两个协议的请求。
+// Run 预检全部监听地址，启动日志并共享已校验根目录，再处理两个协议的请求。
 func Run(c config.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -121,12 +127,12 @@ func Run(c config.Config) error {
 		return err
 	}
 	defer root.Close()
-	stopLogs, err := startLogs(c)
+	logRoot, stopLogs, err := startLogs(c)
 	if err != nil {
 		return err
 	}
 	defer stopLogs()
-	return serve(ctx, c, root, listeners)
+	return serve(ctx, c, root, logRoot, listeners)
 }
 
 // bind 在接收请求前校验证书并绑定端口，任一失败时释放已绑定的地址。
@@ -163,9 +169,9 @@ func bind(c config.Config) ([]net.Listener, error) {
 	return listeners, nil
 }
 
-// serve 共享认证与锁，收到退出信号或监听异常时统一停止接收并等待在途请求。
-func serve(ctx context.Context, c config.Config, fs webdav.FileSystem, listeners []net.Listener) error {
-	srv := http.Server{Handler: newService(c, fs), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: c.Timeout, WriteTimeout: c.Timeout, IdleTimeout: time.Minute}
+// serve 共享 WebDAV 认证与锁及日志根目录，退出时统一等待在途请求。
+func serve(ctx context.Context, c config.Config, fs webdav.FileSystem, logRoot *os.Root, listeners []net.Listener) error {
+	srv := http.Server{Handler: newService(c, fs, logRoot), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: c.Timeout, WriteTimeout: c.Timeout, IdleTimeout: time.Minute}
 	done := make(chan error, len(listeners))
 	for _, ln := range listeners {
 		log.Printf("WebDAV 监听 %s", ln.Addr())

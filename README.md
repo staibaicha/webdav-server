@@ -60,6 +60,7 @@ For each field, environment variables take precedence over `config.yaml` in the 
 | data | DAV_DATA | ./data |
 | log.dir | DAV_LOG_DIR | ./logs |
 | log.retention_days | DAV_LOG_RETENTION_DAYS | 30; range 1–30 |
+| log.api_token | DAV_LOG_API_TOKEN | Empty; read-only log API disabled |
 | timeout | DAV_TIMEOUT | 5m; read/write timeout, e.g. 30s or 10m |
 | username | DAV_USERNAME | Required |
 | password | DAV_PASSWORD | Required |
@@ -75,11 +76,34 @@ Existing configurations automatically use these defaults. Before upgrading, ensu
 log:
   dir: "./logs"
   retention_days: 30
+  api_token: ""
 ```
 
 Logs are written to `logs/webdav-YYYY-MM-DD.log` using the process's local date (UTC by default in the container). Restarts on the same date append to the existing file. Access and upload result logs share this file and are also written to standard error. Cleanup runs at startup and at midnight every day, even when idle. By default, today and the preceding 29 calendar days are retained. Logs that expire during downtime are removed on the next startup. Cleanup only removes regular files at the top level with the specified filename pattern and a valid date; it does not process subdirectories or symbolic links. Do not store unrelated files with matching names in this directory.
 
 New log directories have permissions no broader than 0750, and new log files no broader than 0640, subject to the process umask. Existing permissions are unchanged; grant access only to a trusted log-reading group. The server fails to start if the log directory is unavailable. Runtime write and cleanup errors are reported on the console. The retention policy applies only to the application's own log files; configure separate retention for console copies collected by Docker or the operating system.
+
+## Optional read-only log API
+
+Disabled by default. To enable it, set `log.api_token` in the protected configuration file (or `DAV_LOG_API_TOKEN` in the service environment) to an independent random token of at least 32 printable ASCII characters without spaces; generate 32 random bytes with `openssl rand -hex 32`. Do not reuse the WebDAV credentials. Restart the service. Keep the token in the collector's server-side secret storage, never in a public web page, browser JavaScript, URL, repository, or logs.
+
+| Request | Response |
+|---|---|
+| `GET /__logs` | JSON array of available dates (newest first, e.g. `["2026-12-30","2026-12-29"]`) |
+| `GET /__logs/YYYY-MM-DD` | Complete raw log snapshot as `text/plain; charset=utf-8` |
+
+Both require `Authorization: Bearer <token>`. Only GET is supported; invalid or missing tokens return 401, repeated invalid tokens may return 429, other methods return 405, and missing/invalid/out-of-retention dates return 404. The API accepts only HTTPS (403 otherwise), either direct TLS or a configured trusted reverse proxy that overwrites `X-Forwarded-Proto` with the original request scheme. Use encrypted proxy-to-origin transport whenever possible; never send the token over public plaintext HTTP. The API does not accept WebDAV Basic Auth, cannot access backup files, rejects symlinks, and returns `Cache-Control: no-store, private`. Do not override this policy in a reverse proxy or CDN. Keep the dedicated log directory writable only by trusted service administrators. Logs may contain private filenames and IP addresses; restrict token access accordingly.
+
+When enabled, `/__logs` and `/__logs/…` are reserved for the API; do not use this prefix for WebDAV files. When disabled, existing WebDAV paths are unchanged. The API lists and reads only valid, retained, regular `webdav-YYYY-MM-DD.log` files from the same directory used for log rotation. The current day's response is a snapshot at the start of the read, so later additions are visible on the next request. No write/delete endpoints are provided.
+
+Example (replace the hostname; read the token from protected storage or enter it without echo):
+
+```sh
+read -r -s LOG_API_TOKEN
+printf 'Authorization: Bearer %s\n' "$LOG_API_TOKEN" | curl -fsS --header @- https://dav.example.com/__logs
+printf 'Authorization: Bearer %s\n' "$LOG_API_TOKEN" | curl -fsS --header @- https://dav.example.com/__logs/2026-12-30
+unset LOG_API_TOKEN
+```
 
 ## Access logs, authentication protection, and uploads
 
