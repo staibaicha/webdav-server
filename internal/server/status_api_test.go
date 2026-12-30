@@ -64,7 +64,7 @@ func TestStatusAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer second.Close()
-	s.logs.status.setListeners(c, []net.Listener{first, second})
+	s.monitor.status.setListeners(c, []net.Listener{first, second})
 	request := func(method, path, scheme, auth string, basic bool) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, scheme+"://example.com"+path, nil)

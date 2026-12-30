@@ -1,6 +1,7 @@
 package server
 
 import (
+	"log"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -120,4 +121,21 @@ func (l *limiter) check(ip netip.Addr, provided, valid bool, now time.Time) time
 	}
 	l.entries[ip] = v
 	return 0
+}
+
+// logAccess 在请求结束后统一记录状态及耗时，仅附加固定接口标识，不记录 URL 或凭据。
+func (w *response) logAccess(r *http.Request, ip netip.Addr, endpoint string, start time.Time) {
+	code := w.status
+	if code == 0 {
+		code = 200
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	suffix := ""
+	if endpoint != "" {
+		suffix = " endpoint=" + endpoint
+	}
+	log.Printf("access ip=%s scheme=%s method=%.24q status=%d response_bytes=%d duration_ms=%d%s", ip, scheme, r.Method, code, w.bytes, time.Since(start).Milliseconds(), suffix)
 }

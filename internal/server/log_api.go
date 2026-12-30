@@ -1,104 +1,31 @@
 package server
 
 import (
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/netip"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
-
-	"webdav-server/internal/config"
 )
 
 const logAPIPath = "/__logs"
 const logDateLayout = "2006-01-02"
 
 type logAPI struct {
-	root     *os.Root
-	days     int
-	token    [32]byte
-	attempts limiter
-	status   *statusAPI
+	root *os.Root
+	days int
 }
 
-// newLogAPI 只在配置独立令牌且日志根目录可用时启用接口，不保存明文令牌。
-func newLogAPI(c config.LogConfig, root *os.Root) *logAPI {
-	if c.APIToken == "" || root == nil {
-		return nil
-	}
-	return &logAPI{root: root, days: c.RetentionDays, token: sha256.Sum256([]byte(c.APIToken))}
-}
+// listHTTP 将日志日期列表交给统一监控路由。
+func (a *logAPI) listHTTP(w http.ResponseWriter, r *http.Request) { a.list(w, time.Now()) }
 
-// isLogAPIPath 仅在启用时保留只读监控路径，不改变其他 WebDAV 路径。
-func isLogAPIPath(path string) bool {
-	return path == statusAPIPath || path == logAPIPath || strings.HasPrefix(path, logAPIPath+"/")
-}
-
-// secureRequest 仅信任 TLS 或明确配置的直连代理提供的 HTTPS 标记。
-func (s *service) secureRequest(r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	peer, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil || len(r.Header.Values("X-Forwarded-Proto")) != 1 || !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		return false
-	}
-	for _, prefix := range s.proxies {
-		if prefix.Contains(peer.Addr().Unmap()) {
-			return true
-		}
-	}
-	return false
-}
-
-// serve 为日志和状态接口共享独立只读令牌、失败限流及 HTTPS 校验。
-func (a *logAPI) serve(w http.ResponseWriter, r *http.Request, ip netip.Addr, secure bool) {
-	w.Header().Set("Cache-Control", "no-store, private")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if !secure {
-		http.Error(w, "HTTPS Required", http.StatusForbidden)
-		return
-	}
-	values := r.Header.Values("Authorization")
-	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
-	got := sha256.Sum256([]byte(token))
-	valid := len(values) == 1 && ok && strings.EqualFold(scheme, "Bearer") && subtle.ConstantTimeCompare(got[:], a.token[:]) == 1
-	if wait := a.attempts.check(ip, len(values) > 0, valid, time.Now()); wait > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
-		http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
-		return
-	}
-	if !valid {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="WebDAV logs"`)
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
-		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if r.URL.Path == statusAPIPath {
-		if a.status == nil {
-			http.Error(w, "Status unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		a.status.serve(w, r)
-		return
-	}
-	now := time.Now()
-	if r.URL.Path == logAPIPath {
-		a.list(w, now)
-		return
-	}
+// readHTTP 对有效的日期只读取原始日志文件。
+func (a *logAPI) readHTTP(w http.ResponseWriter, r *http.Request) {
 	date := strings.TrimPrefix(r.URL.Path, logAPIPath+"/")
-	if !a.allowedDate(date, now) {
+	if !a.allowedDate(date, time.Now()) {
 		http.NotFound(w, r)
 		return
 	}

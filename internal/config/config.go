@@ -11,7 +11,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// LogConfig 指定独立日志目录、保留天数和可选的只读日志和状态接口令牌。
+// LogConfig 指定独立日志目录、保留天数和可选的只读监控接口令牌。
 type LogConfig struct {
 	Dir           string
 	RetentionDays int    `yaml:"retention_days"`

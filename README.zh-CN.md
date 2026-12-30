@@ -60,7 +60,7 @@ curl -i -u webdav -X PROPFIND -H 'Depth: 1' http://127.0.0.1:18080/
 | data | DAV_DATA | ./data |
 | log.dir | DAV_LOG_DIR | ./logs |
 | log.retention_days | DAV_LOG_RETENTION_DAYS | 30，允许 1 至 30 |
-| log.api_token | DAV_LOG_API_TOKEN | 空，关闭只读日志与状态接口 |
+| log.api_token | DAV_LOG_API_TOKEN | 空，关闭只读监控接口 |
 | timeout | DAV_TIMEOUT | 5m，读写超时，可用 30s、10m 等 |
 | username | DAV_USERNAME | 必填 |
 | password | DAV_PASSWORD | 必填 |
@@ -94,7 +94,7 @@ log:
 
 两个接口均使用请求头 `Authorization: Bearer <token>`。仅支持 GET；缺少或错误令牌返回 401，多次失败可能返回 429，其他方法返回 405，日期非法、不存在或超出保留期返回 404。仅允许 HTTPS（否则返回 403），支持直接 TLS 或已配置的可信反向代理；该代理必须覆盖 `X-Forwarded-Proto` 为外部请求的实际协议。建议代理到源站也使用加密连接；不要在公网明文 HTTP 传输令牌。接口不接受 WebDAV Basic Auth，不能访问备份文件，拒绝符号链接，并返回 `Cache-Control: no-store, private`。反向代理/CDN 不得覆盖禁止缓存的策略。日志目录只能由可信服务管理者写入。日志可能包含文件路径及 IP，务必限制令牌访问权限。
 
-启用后 `/__logs`、`/__logs/…` 和 `/__status` 为监控接口专用路径，不要将同名路径用于 WebDAV 文件；关闭时原 WebDAV 路径不变。接口只列出和读取日志轮转使用的独立根目录中日期有效、在保留范围内的普通 `webdav-YYYY-MM-DD.log` 文件。当日日志按打开时的完整快照返回，后续追加将在下次请求可见，不提供写入/删除接口。
+启用后 `/__logs`、`/__logs/…`、`/__status` 和 `/__metrics` 为监控接口专用路径，不要将同名路径用于 WebDAV 文件；关闭时原 WebDAV 路径不变。接口只列出和读取日志轮转使用的独立根目录中日期有效、在保留范围内的普通 `webdav-YYYY-MM-DD.log` 文件。当日日志按打开时的完整快照返回，后续追加将在下次请求可见，不提供写入/删除接口。
 
 调用示例（替换实际域名，从受保护的存储读取或无回显输入令牌）：
 
@@ -128,9 +128,29 @@ printf 'Authorization: Bearer %s\n' "$LOG_API_TOKEN" | curl -fsS --header @- htt
 
 路径均相对于配置的数据根目录，目录大小为 0。遍历跳过符号链接、特殊文件及未提交的上传临时文件，不读取备份内容、不返回配置、凭据、证书或绝对服务器路径。最近时间从文件 mtime 推导，不代表同步成功的证明。并发变更期间不保证事务级快照一致性。扫描失败、超过 100,000 个条目或 10 秒扫描预算时返回 503。数据目录须专用于 WebDAV 文件。文件名属于隐私信息，请保护令牌，仅在服务端获取状态。
 
+## 可选的只读服务器指标 API
+
+`GET /__metrics` 沿用监控 API 的令牌、HTTPS 校验、失败限流和禁止缓存响应头，无需新增端口或凭据。Linux 指标只读取固定 `/proc` 文件，不执行系统命令，不读取进程命令行或环境变量。返回 JSON 字段：
+
+| 字段 | 含义 |
+|---|---|
+| `cpu_usage_percent` | `/proc/stat` 两次间隔 200ms 采样差值计算的整体 CPU 繁忙百分比；idle/iowait 算空闲，不重复累计 guest 时间 |
+| `memory` | `{ "total_bytes", "used_bytes", "available_bytes" }`，来自 MemTotal 和 MemAvailable；已用等于总量减可用 |
+| `disk` | 数据目录所在文件系统 `{ "total_bytes", "used_bytes", "available_bytes" }`（Linux/macOS），来自 statfs；已用不含空闲块，可用不含保留块 |
+| `system_uptime_seconds` | 操作系统运行时长整秒，并非 WebDAV 进程运行时长 |
+| `load_average` | `{ "one", "five", "fifteen" }`：1、5、15 分钟负载 |
+| `processes` | `{ "webdav", "keepalive_mem", "xray", "x_ui" }`：固定进程存在性；WebDAV 能响应为 true，其余匹配可见的 proc comm 名称 |
+| `network` | `{ "rx_bytes", "tx_bytes" }`：非回环接口累计收发量；桥接等情况可能重复计数 |
+
+不可用指标返回 `null`（非 Linux 平台的 proc 指标不可用）。进程存在性并非 systemd 健康检查：false 表示未找到匹配的可见进程名，不保证服务已停止；访问受限时可能为 null。容器或命名空间会限制可见范围。不返回进程 ID、命令行、环境变量、路径、备份内容、配置或凭据。令牌仅在服务端使用。访问日志标记 `endpoint=metrics`。
+
+## 服务结构
+
+HTTP 入口使用 Go 标准库 `net/http`。`service.ServeHTTP` 只将监控专用路径交给 `internal/server/monitor_api.go` 的标准 `http.ServeMux`，分发前统一完成 HTTPS、Bearer 鉴权与限流；其他路径仍通过 WebDAV 认证和 `webdav.Handler` 处理。公共访问日志位于 `internal/server/access.go`。日志、状态、指标各自独立 HTTP 处理文件，文件元数据位于 `internal/storage`，系统采集位于 `internal/metrics`，无需第三方 Web 框架。
+
 ## 访问日志、登录保护和上传
 
-每个请求结束后向标准错误输出一条访问日志。直接运行可在终端查看，Compose 使用 `docker compose logs -f dav`。记录时间、客户端 IP、协议、方法、状态码、响应体字节数和耗时，不记录文件名、路径、查询参数、账号、认证头和正文。日志含 IP，请限制读取权限。只读监控请求（含鉴权失败）也会写入同一个当日日志文件，追加固定标识 `endpoint=log_list`、`endpoint=log_read` 或 `endpoint=status`，不记录实际 URL 路径、令牌或请求正文。日志读取请求本身会在响应结束后记入文件，下次读取可见。
+每个请求结束后向标准错误输出一条访问日志。直接运行可在终端查看，Compose 使用 `docker compose logs -f dav`。记录时间、客户端 IP、协议、方法、状态码、响应体字节数和耗时，不记录文件名、路径、查询参数、账号、认证头和正文。日志含 IP，请限制读取权限。只读监控请求（含鉴权失败）也会写入同一个当日日志文件，追加固定标识 `endpoint=log_list`、`endpoint=log_read`、`endpoint=status` 或 `endpoint=metrics`，不记录实际 URL 路径、令牌或请求正文。日志读取请求本身会在响应结束后记入文件，下次读取可见。
 
 ```text
 access ip=192.0.2.8 scheme=https method="PUT" status=201 response_bytes=7 duration_ms=32

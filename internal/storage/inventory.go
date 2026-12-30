@@ -32,6 +32,7 @@ type Inventory struct {
 type DiskUsage struct {
 	TotalBytes     uint64 `json:"total_bytes"`
 	AvailableBytes uint64 `json:"available_bytes"`
+	UsedBytes      uint64 `json:"-"`
 }
 
 // Snapshot 使用已打开的存储根目录生成清单，忽略链接、特殊文件和临时上传。

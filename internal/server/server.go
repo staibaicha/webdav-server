@@ -28,21 +28,18 @@ type service struct {
 	proxies     []netip.Prefix
 	attempts    limiter
 	dav         *webdav.Handler
-	logs        *logAPI
+	monitor     *monitorAPI
 }
 
 // newService 初始化单用户认证、进程内 WebDAV 锁和可选只读监控接口。
 func newService(c config.Config, fs webdav.FileSystem, logRoot *os.Root) *service {
-	s := &service{
+	disk, _ := fs.(*storage.Disk)
+	return &service{
 		credentials: sha256.Sum256([]byte(c.Username + ":" + c.Password)),
 		proxies:     c.TrustedProxies,
-		logs:        newLogAPI(c.Log, logRoot),
+		monitor:     newMonitorAPI(c.Log, logRoot, disk),
 		dav:         &webdav.Handler{FileSystem: fs, LockSystem: webdav.NewMemLS()},
 	}
-	if disk, ok := fs.(*storage.Disk); ok && s.logs != nil {
-		s.logs.status = newStatusAPI(disk)
-	}
-	return s
 }
 
 // ServeHTTP 统一记录访问日志，并按请求路径分别执行监控或 WebDAV 认证。
@@ -50,35 +47,13 @@ func (s *service) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	ip := s.clientIP(r)
 	w := &response{ResponseWriter: out}
-	// 仅记录固定监控路由标识，不记录实际路径、查询参数、用户名、令牌或请求正文。
 	endpoint := ""
-	if s.logs != nil {
-		switch {
-		case r.URL.Path == statusAPIPath:
-			endpoint = "status"
-		case r.URL.Path == logAPIPath:
-			endpoint = "log_list"
-		case isLogAPIPath(r.URL.Path):
-			endpoint = "log_read"
-		}
+	if s.monitor != nil {
+		endpoint = monitoringEndpoint(r.URL.Path)
 	}
-	defer func() {
-		code := w.status
-		if code == 0 {
-			code = 200
-		}
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		suffix := ""
-		if endpoint != "" {
-			suffix = " endpoint=" + endpoint
-		}
-		log.Printf("access ip=%s scheme=%s method=%.24q status=%d response_bytes=%d duration_ms=%d%s", ip, scheme, r.Method, code, w.bytes, time.Since(start).Milliseconds(), suffix)
-	}()
+	defer w.logAccess(r, ip, endpoint, start)
 	if endpoint != "" {
-		s.logs.serve(w, r, ip, s.secureRequest(r))
+		s.monitor.serve(w, r, ip, s.secureRequest(r), endpoint)
 		return
 	}
 	u, p, ok := r.BasicAuth()
@@ -191,8 +166,8 @@ func bind(c config.Config) ([]net.Listener, error) {
 // serve 共享 WebDAV 认证与锁及只读监控接口，退出时统一等待在途请求。
 func serve(ctx context.Context, c config.Config, fs webdav.FileSystem, logRoot *os.Root, listeners []net.Listener) error {
 	handler := newService(c, fs, logRoot)
-	if handler.logs != nil && handler.logs.status != nil {
-		handler.logs.status.setListeners(c, listeners)
+	if handler.monitor != nil && handler.monitor.status != nil {
+		handler.monitor.status.setListeners(c, listeners)
 	}
 	srv := http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: c.Timeout, WriteTimeout: c.Timeout, IdleTimeout: time.Minute}
 	done := make(chan error, len(listeners))

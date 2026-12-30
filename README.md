@@ -60,7 +60,7 @@ For each field, environment variables take precedence over `config.yaml` in the 
 | data | DAV_DATA | ./data |
 | log.dir | DAV_LOG_DIR | ./logs |
 | log.retention_days | DAV_LOG_RETENTION_DAYS | 30; range 1–30 |
-| log.api_token | DAV_LOG_API_TOKEN | Empty; read-only log and status APIs disabled |
+| log.api_token | DAV_LOG_API_TOKEN | Empty; read-only monitoring APIs disabled |
 | timeout | DAV_TIMEOUT | 5m; read/write timeout, e.g. 30s or 10m |
 | username | DAV_USERNAME | Required |
 | password | DAV_PASSWORD | Required |
@@ -94,7 +94,7 @@ Disabled by default. To enable it, set `log.api_token` in the protected configur
 
 Both require `Authorization: Bearer <token>`. Only GET is supported; invalid or missing tokens return 401, repeated invalid tokens may return 429, other methods return 405, and missing/invalid/out-of-retention dates return 404. The API accepts only HTTPS (403 otherwise), either direct TLS or a configured trusted reverse proxy that overwrites `X-Forwarded-Proto` with the original request scheme. Use encrypted proxy-to-origin transport whenever possible; never send the token over public plaintext HTTP. The API does not accept WebDAV Basic Auth, cannot access backup files, rejects symlinks, and returns `Cache-Control: no-store, private`. Do not override this policy in a reverse proxy or CDN. Keep the dedicated log directory writable only by trusted service administrators. Logs may contain private filenames and IP addresses; restrict token access accordingly.
 
-When enabled, `/__logs`, `/__logs/…`, and `/__status` are reserved for the monitoring APIs; do not use these paths for WebDAV files. When disabled, existing WebDAV paths are unchanged. The API lists and reads only valid, retained, regular `webdav-YYYY-MM-DD.log` files from the same directory used for log rotation. The current day's response is a snapshot at the start of the read, so later additions are visible on the next request. No write/delete endpoints are provided.
+When enabled, `/__logs`, `/__logs/…`, `/__status`, and `/__metrics` are reserved for the monitoring APIs; do not use these paths for WebDAV files. When disabled, existing WebDAV paths are unchanged. The API lists and reads only valid, retained, regular `webdav-YYYY-MM-DD.log` files from the same directory used for log rotation. The current day's response is a snapshot at the start of the read, so later additions are visible on the next request. No write/delete endpoints are provided.
 
 Example (replace the hostname; read the token from protected storage or enter it without echo):
 
@@ -128,9 +128,29 @@ The JSON response includes:
 
 All paths are relative to the configured data root; directories have size zero. The inventory skips symlinks, special files, and internal in-flight upload files. It never reads backup contents or returns configuration, credentials, certificates or absolute server paths. Times reflect file metadata, not proof that a sync succeeded. Results are a point-in-time scan, not a transactionally consistent snapshot during concurrent changes. The server returns 503 if the scan fails, exceeds 100,000 entries, or exceeds its 10-second scan budget. Keep the data directory dedicated to WebDAV files. Protect the token and fetch status server-side because file names are private.
 
+## Optional read-only server metrics API
+
+`GET /__metrics` reuses the monitoring API token, TLS/trusted-proxy HTTPS check, shared failed-authentication limiter, and no-store response headers. It does not require any new port or credential. Linux host metrics are collected from fixed `/proc` files without running commands or reading process command lines or environment variables. The JSON fields are:
+
+| Field | Meaning |
+|---|---|
+| `cpu_usage_percent` | Aggregate busy CPU percentage from two `/proc/stat` samples 200 ms apart; idle and iowait treated as idle, guest time not counted twice |
+| `memory` | `{ "total_bytes", "used_bytes", "available_bytes" }` from MemTotal and MemAvailable; used = total − available |
+| `disk` | `{ "total_bytes", "used_bytes", "available_bytes" }` of the data filesystem from statfs (Linux/macOS); used excludes free blocks, available excludes reserved blocks |
+| `system_uptime_seconds` | System uptime in whole seconds, not WebDAV process uptime |
+| `load_average` | `{ "one", "five", "fifteen" }` load averages over 1, 5 and 15 minutes |
+| `processes` | `{ "webdav", "keepalive_mem", "xray", "x_ui" }` fixed process-presence flags from visible proc comm names; WebDAV is true for a responding service |
+| `network` | `{ "rx_bytes", "tx_bytes" }` cumulative non-loopback interface traffic since counters began; interfaces may overlap (e.g. bridges) |
+
+Unknown or unsupported metrics are `null` (on non-Linux systems, proc-based fields are unavailable). Process presence is not a systemd service-health check: false means no matching visible process name, not necessarily that the unit is stopped; inaccessible processes may result in null. Container/namespace isolation can limit visibility. No process IDs, command lines, environment, paths, backup contents, or configuration are returned. Keep the token server-side. Access is logged as `endpoint=metrics`.
+
+## Service structure
+
+The HTTP entry point uses Go's standard `net/http`. The `service.ServeHTTP` dispatches only reserved monitoring paths to the standard `http.ServeMux` in `internal/server/monitor_api.go`; shared HTTPS, Bearer and rate-limit checks run before routing. Other paths still go directly to WebDAV authentication and `webdav.Handler`. Access logging is shared in `internal/server/access.go`. Log, status and metrics HTTP handlers are separate files, filesystem metadata stays in `internal/storage`, and system sampling lives in `internal/metrics`. No third-party web framework is required.
+
 ## Access logs, authentication protection, and uploads
 
-An access log entry is written to standard error after each request. For direct execution, view the terminal output; with Compose, use `docker compose logs -f dav`. Entries include the time, client IP, protocol, method, status code, response body size, and duration. Filenames, paths, query parameters, usernames, authentication headers, and request bodies are excluded. Restrict access to logs because they contain IP addresses. Read-only monitoring requests, including failed authentication, are also logged to the same daily file with a fixed `endpoint=log_list`, `endpoint=log_read`, or `endpoint=status` label; real URL paths, tokens, and request bodies are never recorded. The log-read request itself appears after its response snapshot, on the next read.
+An access log entry is written to standard error after each request. For direct execution, view the terminal output; with Compose, use `docker compose logs -f dav`. Entries include the time, client IP, protocol, method, status code, response body size, and duration. Filenames, paths, query parameters, usernames, authentication headers, and request bodies are excluded. Restrict access to logs because they contain IP addresses. Read-only monitoring requests, including failed authentication, are also logged to the same daily file with a fixed `endpoint=log_list`, `endpoint=log_read`, `endpoint=status`, or `endpoint=metrics` label; real URL paths, tokens, and request bodies are never recorded. The log-read request itself appears after its response snapshot, on the next read.
 
 ```text
 access ip=192.0.2.8 scheme=https method="PUT" status=201 response_bytes=7 duration_ms=32

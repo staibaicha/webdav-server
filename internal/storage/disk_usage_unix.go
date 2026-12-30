@@ -21,5 +21,9 @@ func (d Disk) Usage() (*DiskUsage, error) {
 	if available > total {
 		available = 0
 	}
-	return &DiskUsage{TotalBytes: total, AvailableBytes: available}, nil
+	free := uint64(stat.Bfree) * block
+	if free > total {
+		free = total
+	}
+	return &DiskUsage{TotalBytes: total, AvailableBytes: available, UsedBytes: total - free}, nil
 }
